@@ -4,6 +4,7 @@
         <arg name="paused" value="false"/>
         <arg name="use_sim_time" value="true"/>
         <arg name="gui" value="true"/>
+        <arg name="world_name" value="$(find jaco_sim)/worlds/jaco_lab.world"/>
     </include>
 
     <!-- 2. Carrega o seu Xacro com a câmera -->
