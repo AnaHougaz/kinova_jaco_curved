@@ -1,0 +1,54 @@
+# ============================================================
+# lab_layout.yaml — medidas do laboratório do Jaco (j2n6s300)
+# ============================================================
+# ATENÇÃO: os valores abaixo são DADOS DE TESTE (inventados),
+# só para a cena abrir no Gazebo/MoveIt. No laboratório, meça
+# com a trena e troque cada valor marcado com "TROCAR".
+#
+# Convenção (origem = centro da base do robô, sobre o tampo):
+#   x = frente (computador) | y = esquerda do robô | z = cima
+# Unidade: METROS (ex.: 0.25 = 25 cm)
+#
+# ONDE FICA ESTE ARQUIVO:
+#   Host:      ~/projects/LaR/kinova_jaco_curved/lab_layout.yaml
+#   Container: /root/catkin_ws/src/my_workspace/lab_layout.yaml
+# (a pasta do host é montada no container, é o mesmo arquivo)
+# ============================================================
+
+medidas:
+  A_base_ate_parede: 0.25         # TROCAR: base -> parede (atrás)
+  B_base_ate_borda_esquerda: 0.60 # TROCAR: base -> borda esquerda da mesa
+  C_base_ate_impressora: 0.35     # TROCAR: base -> face da impressora
+  D_base_ate_borda_frente: 0.45   # TROCAR: base -> borda frontal da mesa
+  E_vao_entre_mesas: 0.30         # TROCAR: mesa do robô -> mesa do PC
+  F_borda_ate_computador: 0.20    # TROCAR: borda mesa PC -> computador
+  P1_impressora_largura_y: 0.45   # TROCAR: largura da impressora (y)
+  P2_impressora_profundidade_x: 0.40 # TROCAR: profundidade da impressora (x)
+
+alturas:
+  mesa_robo_tampo_z: 0.0          # referência (não mexer)
+  base_robo_altura: 0.10          # TROCAR: tampo -> centro da junta 1
+  impressora_altura: 0.55         # TROCAR: tampo -> topo da impressora
+  mesa_pc_diferenca_z: 0.0        # TROCAR: tampo PC - tampo robô
+  computador_altura: 0.45         # TROCAR: tampo PC -> topo do monitor
+  parede_altura_modelo: 1.2       # altura só do modelo (não medir)
+
+mesas:
+  mesa_robo_largura_y: 1.60       # TROCAR: largura total da mesa do robô
+  mesa_robo_profundidade_x: 0.70  # TROCAR: deve dar ~ A + D (confere)
+  mesa_pc_largura_y: 1.40         # TROCAR
+  mesa_pc_profundidade_x: 0.70    # TROCAR
+
+impressora:
+  distancia_ate_parede: 0.02      # TROCAR: traseira da impressora -> parede
+  distancia_ate_borda_direita: 0.05 # TROCAR
+
+seguranca:
+  margem_moveit_m: 0.03           # infla obstáculos no MoveIt (3 cm)
+  margem_gazebo_m: 0.0            # Gazebo usa a medida real
+
+notas:
+  robo_fisico_lab: "j2n6s300"     # punho NÃO esférico (confirmado 07/12/2026)
+  kinova_robotType: "j2n6s300"    # usar nos launches/URDF
+  ik: "Pieper NAO vale p/ j2n6s300; usar IK numerico (TRAC-IK/KDL)"
+  home_pose: [0.0, 2.9, 1.3, -2.07, 1.4, 0.0]
