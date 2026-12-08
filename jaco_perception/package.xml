@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>jaco_perception</name>
+  <version>0.1.0</version>
+  <description>Percepcao RGB-D eye-in-hand do Kinova Jaco: calibracao hand-eye, deteccao de objeto e pose 3D.</description>
+  <maintainer email="ana.hougaz@ufba.br">Ana Hougaz</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>catkin</buildtool_depend>
+  <depend>rospy</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>tf2_ros</depend>
+  <depend>cv_bridge</depend>
+  <depend>moveit_commander</depend>
+</package>

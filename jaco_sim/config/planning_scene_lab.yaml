@@ -1,0 +1,63 @@
+frame_referencia: world
+gerado_de: lab_layout.yaml
+objetos:
+- nome: mesa_robo
+  tipo: box
+  dimensoes:
+  - 1.2
+  - 0.9
+  - 0.04
+  posicao:
+  - 0.3
+  - 0.0
+  - -0.028
+  orientacao_xyzw:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 1.0
+- nome: parede_fundo
+  tipo: box
+  dimensoes:
+  - 0.1
+  - 2.0
+  - 1.5
+  posicao:
+  - -0.45
+  - 0.0
+  - 0.73
+  orientacao_xyzw:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 1.0
+- nome: impressora_3d
+  tipo: box
+  dimensoes:
+  - 0.4
+  - 0.4
+  - 0.45
+  posicao:
+  - 0.4
+  - 0.45
+  - 0.225
+  orientacao_xyzw:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 1.0
+- nome: computador_monitor
+  tipo: box
+  dimensoes:
+  - 0.3
+  - 0.44
+  - 0.42
+  posicao:
+  - 0.25
+  - -0.58
+  - 0.21
+  orientacao_xyzw:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 1.0

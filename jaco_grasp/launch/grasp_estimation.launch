@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="config_file" default="$(find jaco_grasp)/config/grasp.yaml"/>
+
+  <rosparam command="load" file="$(arg config_file)"/>
+
+  <!-- name='grasp_estimator' alinha os parametros privados (~) com o bloco raiz de grasp.yaml -->
+  <node name="grasp_estimator" pkg="jaco_grasp" type="grasp_estimator_node.py"
+        output="screen"/>
+</launch>

@@ -1,0 +1,13 @@
+material Checkerboard
+{
+  technique
+  {
+    pass
+    {
+      texture_unit
+      {
+        texture checkerboard.png
+      }
+    }
+  }
+}

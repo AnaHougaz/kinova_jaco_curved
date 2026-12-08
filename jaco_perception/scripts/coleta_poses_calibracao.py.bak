@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Coleta pares (T_base_ee, T_cam_alvo) para calibracao hand-eye (AX=XB)."""
+import json, math, sys
+import numpy as np
+import cv2
+import rospy
+import moveit_commander
+from cv_bridge import CvBridge
+from sensor_msgs.msg import Image, CameraInfo
+from geometry_msgs.msg import Pose
+from tf2_ros import Buffer, TransformListener
+from tf.transformations import quaternion_from_matrix, translation_matrix, quaternion_matrix
+
+ALVO = np.array([0.35, -0.15, 0.0])      # centro do tabuleiro (spawn)
+PADRAO = (9, 6)                          # cantos internos
+QUADRADO = 0.03                          # m
+BASE = "j2n6s300_link_base"
+EE = "j2n6s300_end_effector"
+CAM_OPT = "camera_link"
+
+def look_at(pos, alvo):
+    fwd = alvo - pos; fwd /= np.linalg.norm(fwd)
+    up = np.array([0.0, 0.0, 1.0])
+    left = np.cross(up, fwd); left /= np.linalg.norm(left)
+    upc = np.cross(fwd, left)
+    R = np.column_stack([fwd, left, upc])     # camera_link Gazebo: x frente, y esquerda, z cima
+    T = np.eye(4); T[:3, :3] = R; T[:3, 3] = pos
+    return T
+
+def tf_para_matriz(tf):
+    t = tf.transform.translation; q = tf.transform.rotation
+    M = quaternion_matrix([q.x, q.y, q.z, q.w])
+    M[:3, 3] = [t.x, t.y, t.z]
+    return M
+
+def main():
+    rospy.init_node("coleta_poses_calibracao")
+    moveit_commander.roscpp_initialize(sys.argv)
+    grupo = moveit_commander.MoveGroupCommander("arm")
+    grupo.set_max_velocity_scaling_factor(0.1)
+    grupo.set_max_acceleration_scaling_factor(0.1)
+    grupo.set_planning_time(10.0)
+    grupo.set_goal_joint_tolerance(0.05)
+    grupo.allow_replanning(True)
+    buf = Buffer(); TransformListener(buf)
+    bridge = CvBridge()
+    rospy.Subscriber("/camera/color/image_raw", Image, lambda m: None)
+    rospy.sleep(1.0)
+    rospy.Subscriber("/camera/color/image_raw", Image, lambda m: None)
+    rospy.sleep(1.0)
+    info = rospy.wait_for_message("/camera/color/camera_info", CameraInfo, timeout=10)
+    K = np.array(info.K).reshape(3, 3); D = np.array(info.D)
+    objp = np.zeros((PADRAO[0]*PADRAO[1], 3), np.float32)
+    objp[:, :2] = np.mgrid[0:PADRAO[0], 0:PADRAO[1]].T.reshape(-1, 2) * QUADRADO
+    objp[:, 0] -= (PADRAO[0]-1)*QUADRADO/2; objp[:, 1] -= (PADRAO[1]-1)*QUADRADO/2
+    amostras = []
+    HOME = [0.0, 2.9, 1.3, -2.07, 1.4, 0.0]
+    variacoes = []
+    for dj1 in (-0.4, -0.2, 0.0, 0.2, 0.4):
+        for dj5 in (-0.3, 0.0, 0.3):
+            variacoes.append([dj1, 0.0, 0.0, 0.0, dj5, 0.0])
+    for dj2 in (-0.25, 0.25):
+        for dj4 in (-0.3, 0.3):
+            variacoes.append([0.0, dj2, 0.0, dj4, 0.0, 0.0])
+    for i, dv in enumerate(variacoes):
+        alvo = [h + d for h, d in zip(HOME, dv)]
+        grupo.set_joint_value_target(alvo)
+        ok = grupo.go(wait=True); grupo.stop(); grupo.clear_pose_targets()
+        rospy.sleep(1.0)
+        atual = grupo.get_current_joint_values()
+        erro = max(abs(a - b) for a, b in zip(atual, alvo))
+        if erro > 0.15:
+            rospy.logwarn("pose %d: longe do alvo (erro %.2f rad)", i, erro); continue
+        img = bridge.imgmsg_to_cv2(rospy.wait_for_message("/camera/color/image_raw", Image, timeout=5), "bgr8")
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        achou, cantos = cv2.findChessboardCorners(gray, PADRAO, None)
+        if not achou:
+            rospy.logwarn("pose %d: tabuleiro nao detectado", i); continue
+        cantos = cv2.cornerSubPix(gray, cantos, (11, 11), (-1, -1),
+                                  (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001))
+        okp, rvec, tvec = cv2.solvePnP(objp, cantos, K, D)
+        if not okp:
+            rospy.logwarn("pose %d: solvePnP falhou", i); continue
+        R, _ = cv2.Rodrigues(rvec)
+        T_opt_alvo = np.eye(4); T_opt_alvo[:3, :3] = R; T_opt_alvo[:3, 3] = tvec.ravel()
+        T_link_opt = np.eye(4)
+        T_link_opt[:3, :3] = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], float)
+        T_cam_alvo = T_link_opt @ T_opt_alvo
+        T_base_ee = tf_para_matriz(buf.lookup_transform(BASE, EE, rospy.Time(0), rospy.Duration(2)))
+        amostras.append({"T_base_ee": T_base_ee.tolist(), "T_cam_alvo": T_cam_alvo.tolist()})
+        rospy.loginfo("pose %d: amostra %d coletada", i, len(amostras))
+    with open("/root/catkin_ws/src/my_workspace/jaco_perception/config/amostras_handeye.json", "w") as f:
+        json.dump(amostras, f, indent=2)
+    rospy.loginfo("TOTAL: %d amostras", len(amostras))
+
+if __name__ == "__main__":
+    main()

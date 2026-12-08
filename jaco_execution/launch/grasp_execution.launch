@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="config_file" default="$(find jaco_execution)/config/execution.yaml"/>
+  <arg name="handeye_yaml" default="$(find jaco_perception)/config/handeye.yaml"/>
+  <arg name="dry_run" default="false"/>
+  <arg name="real" default="false"/>
+
+  <rosparam command="load" file="$(arg config_file)"/>
+
+  <!-- name='grasp_executor' alinha os parametros privados (~) com o bloco raiz de execution.yaml -->
+  <node name="grasp_executor" pkg="jaco_execution" type="grasp_executor_node.py"
+        output="screen" args="$(eval '--real' if arg('real') else '')">
+    <param name="dry_run" value="$(arg dry_run)"/>
+    <param name="handeye_yaml" value="$(arg handeye_yaml)"/>
+  </node>
+</launch>

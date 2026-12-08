@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="rviz" default="false"/>
+  <arg name="debug" default="false"/>
+
+  <param name="/use_sim_time" value="false"/>
+
+  <!-- Carrega URDF, SRDF e configuracoes de cinematica do j2n6s300 -->
+  <include file="$(find j2n6s300_moveit_config)/launch/planning_context.launch">
+    <arg name="load_robot_description" value="true"/>
+  </include>
+
+  <!-- Publica /joint_states a 10 Hz consumindo o controlador fake do MoveIt -->
+  <node name="joint_state_publisher" pkg="joint_state_publisher" type="joint_state_publisher">
+    <param name="rate" value="10"/>
+    <rosparam param="source_list">[/move_group/fake_controller_joint_states]</rosparam>
+  </node>
+
+  <!-- Publica TF da arvore cinematica do robo -->
+  <node name="robot_state_publisher" pkg="robot_state_publisher" type="robot_state_publisher"
+        respawn="true" output="screen"/>
+
+  <!-- MoveGroup com fake_execution=true (sem hardware real e sem Gazebo) -->
+  <include file="$(find j2n6s300_moveit_config)/launch/move_group_j2n6s300.launch">
+    <arg name="allow_trajectory_execution" value="true"/>
+    <arg name="fake_execution" value="true"/>
+    <arg name="info" value="true"/>
+    <arg name="debug" value="$(arg debug)"/>
+  </include>
+
+  <!-- RViz opcional -->
+  <include file="$(find j2n6s300_moveit_config)/launch/moveit_rviz.launch" if="$(arg rviz)">
+    <arg name="config" value="true"/>
+    <arg name="debug" value="$(arg debug)"/>
+  </include>
+</launch>

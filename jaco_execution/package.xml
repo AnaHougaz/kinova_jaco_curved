@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>jaco_execution</name>
+  <version>0.1.0</version>
+  <description>Orquestracao e execucao de grasp com MoveIt para Kinova Jaco 2 (j2n6s300).</description>
+  <maintainer email="tcc@ufba.br">TCC Robotics</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+
+  <build_depend>rospy</build_depend>
+  <build_depend>std_msgs</build_depend>
+  <build_depend>std_srvs</build_depend>
+  <build_depend>geometry_msgs</build_depend>
+  <build_depend>jaco_grasp</build_depend>
+  <build_depend>jaco_active_viewpoint</build_depend>
+
+  <build_export_depend>rospy</build_export_depend>
+  <build_export_depend>std_msgs</build_export_depend>
+  <build_export_depend>std_srvs</build_export_depend>
+  <build_export_depend>geometry_msgs</build_export_depend>
+  <build_export_depend>jaco_grasp</build_export_depend>
+  <build_export_depend>jaco_active_viewpoint</build_export_depend>
+
+  <exec_depend>rospy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>moveit_commander</exec_depend>
+  <exec_depend>jaco_grasp</exec_depend>
+  <exec_depend>jaco_active_viewpoint</exec_depend>
+</package>

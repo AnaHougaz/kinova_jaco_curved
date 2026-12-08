@@ -1,0 +1,29 @@
+active_viewpoint:
+  base_frame: "j2n6s300_link_base"
+  objeto_topic: "/jaco_perception/objeto_detectado"
+  grasp_topic: "/jaco_grasp/melhor_grasp"
+  output_topic: "/jaco_active_viewpoint/proximo_viewpoint"
+  marker_topic: "/jaco_active_viewpoint/markers"
+  planning_scene_yaml: ""
+
+  trigger:
+    grasp_score_min: 0.65
+    timeout_grasp_s: 1.5
+    max_vistas_por_objeto: 4
+
+  sampling:
+    distancia_camera_m: 0.38 # TODO_MEDIR: distância ótima de profundidade da câmera RGB-D real
+    num_azimutes: 8
+    elevacoes_deg: [35.0, 55.0, 75.0]
+
+  workspace:
+    raio_min_m: 0.25
+    raio_max_m: 0.80
+    z_min_camera_m: 0.22
+    z_max_camera_m: 0.85
+
+  weights:
+    alcance: 0.35
+    novidade_angular: 0.35
+    elevacao_otima: 0.20
+    proximidade_base: 0.10

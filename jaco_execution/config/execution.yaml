@@ -1,0 +1,42 @@
+grasp_executor:
+  base_frame: "j2n6s300_link_base"
+  grasp_topic: "/jaco_grasp/melhor_grasp"
+  viewpoint_topic: "/jaco_active_viewpoint/proximo_viewpoint"
+  estado_topic: "/jaco_execution/estado"
+  handeye_yaml: ""
+
+  dry_run: false
+
+  moveit:
+    arm_group: "arm"
+    gripper_group: "gripper"
+    planning_time_s: 5.0
+    # Regra de segurança do projeto: velocidade e aceleração limitadas a <= 0.1
+    velocity_scaling: 0.1
+    acceleration_scaling: 0.1
+    cartesian_eef_step_m: 0.01
+    cartesian_min_fraction: 0.85
+
+  gripper:
+    joint_aberta_rad: 0.10 # TODO_MEDIR: validar limites reais das juntas dos dedos no URDF/robô
+    joint_fechada_rad: 1.15
+    abertura_max_m: 0.085
+    tempo_estabilizacao_s: 0.8
+
+  pipeline:
+    grasp_score_execucao_min: 0.65
+    max_tentativas_viewpoint: 3
+    tempo_espera_percepcao_s: 1.5
+    executar_place: true
+
+  place_pose:
+    x: 0.35 # TODO_MEDIR: coordenadas reais da caixa/zona de descarte
+    y: -0.35
+    z: 0.25
+    qx: 1.0
+    qy: 0.0
+    qz: 0.0
+    qw: 0.0
+
+  # Configuração articular HOME validada no ambiente
+  home_joints_rad: [3.14, 2.9, 1.3, -2.07, 1.4, 0.0]

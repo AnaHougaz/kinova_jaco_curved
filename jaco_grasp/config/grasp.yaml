@@ -1,0 +1,26 @@
+grasp_estimator:
+  base_frame: "j2n6s300_link_base"
+  input_topic: "/jaco_perception/objeto_detectado"
+  output_topic: "/jaco_grasp/melhor_grasp"
+  marker_topic: "/jaco_grasp/markers"
+
+  workspace:
+    raio_min_m: 0.22
+    raio_max_m: 0.85
+    z_mesa_m: 0.00 # TODO_MEDIR: altura real da superfície da mesa no frame base
+    margem_mesa_m: 0.025
+
+  gripper:
+    abertura_max_m: 0.085
+    margem_abertura_m: 0.015
+    offset_palma_z_m: 0.04
+
+  trajectory:
+    pre_grasp_dist_m: 0.12
+    retreat_dist_m: 0.15
+
+  weights:
+    alcance: 0.35
+    folga_mesa: 0.30
+    compatibilidade_largura: 0.25
+    preferencia_top_down: 0.10

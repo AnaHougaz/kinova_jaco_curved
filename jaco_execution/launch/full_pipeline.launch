@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="dry_run" default="false"/>
+  <arg name="with_perception" default="false"/>
+  <arg name="real" default="false"/>
+
+  <!-- Fase 3 (opcional): Percepcao RGB-D -->
+  <include file="$(find jaco_perception)/launch/rgbd_perception.launch" if="$(arg with_perception)"/>
+
+  <!-- Fase 4: Estimacao de Grasp -->
+  <include file="$(find jaco_grasp)/launch/grasp_estimation.launch"/>
+
+  <!-- Fase 5: Active Viewpoint (NBV) -->
+  <include file="$(find jaco_active_viewpoint)/launch/active_viewpoint.launch"/>
+
+  <!-- Fase 6: Execucao via MoveIt / FSM -->
+  <include file="$(find jaco_execution)/launch/grasp_execution.launch">
+    <arg name="dry_run" value="$(arg dry_run)"/>
+    <arg name="real" value="$(arg real)"/>
+  </include>
+</launch>

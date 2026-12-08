@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<launch>
+  <arg name="config_file" default="$(find jaco_active_viewpoint)/config/viewpoint.yaml"/>
+  <arg name="planning_scene_yaml" default="$(find jaco_sim)/config/planning_scene_lab.yaml"/>
+
+  <rosparam command="load" file="$(arg config_file)"/>
+
+  <!-- name='active_viewpoint' alinha os parametros privados (~) com o bloco raiz de viewpoint.yaml -->
+  <node name="active_viewpoint" pkg="jaco_active_viewpoint" type="active_viewpoint_node.py"
+        output="screen">
+    <param name="planning_scene_yaml" value="$(arg planning_scene_yaml)"/>
+  </node>
+</launch>
