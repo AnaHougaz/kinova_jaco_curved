@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import sys
 import yaml
 
@@ -9,7 +10,7 @@ WORLD = """<?xml version="1.0"?>
   <world name="jaco_lab">
     <include><uri>model://ground_plane</uri></include>
     <include><uri>model://sun</uri></include>
-    <physics type="ode"><max_step_size>0.001</max_step_size><real_time_factor>1</real_time_factor></physics>
+    <physics type="ode"><max_step_size>0.001</max_step_size><real_time_factor>1.0</real_time_factor></physics>
 {modelos}
   </world>
 </sdf>
@@ -45,11 +46,15 @@ def caixas(L):
 
 def main():
     entrada = sys.argv[1] if len(sys.argv) > 1 else "lab_layout.yaml"
-    saida = sys.argv[2] if len(sys.argv) > 2 else "jaco_lab.world"
+    saida = sys.argv[2] if len(sys.argv) > 2 else "jaco_sim/worlds/jaco_lab.world"
     with open(entrada) as f:
         L = yaml.safe_load(f)
     cs = caixas(L)
     modelos = "\n".join(MODELO.format(nome=n, x=p[0], y=p[1], z=p[2], sx=s[0], sy=s[1], sz=s[2], cor=c) for n, p, s, c in cs)
+    snip = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models_tabuleiro.snip")
+    if os.path.exists(snip):
+        with open(snip) as fs:
+            modelos += "\n" + fs.read().rstrip()
     with open(saida, "w") as f:
         f.write(WORLD.format(modelos=modelos))
     for n, p, s, _ in cs:
