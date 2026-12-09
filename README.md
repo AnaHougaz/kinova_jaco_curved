@@ -1,121 +1,109 @@
-# Projeto Jaco — Validação no Hardware Real (`hardware-validation`)
+# Kinova Jaco Gen2 (`j2n6s300`) — Cinemática, Calibração Eye-in-Hand e Percepção Ativa
 
-> 🌿 **Você está na branch `hardware-validation`.** 
-> Esta branch contém os scripts Python adaptados especificamente para ler os dados e enviar comandos ao **robô físico** do laboratório (`j2n6s300`).
-> 
-> 🔗 Para a simulação no Gazebo, acesse a branch [**develop**](https://github.com/AnaHougaz/kinova_jaco_curved/tree/develop).
+> 🌿 **Branch atual: `feat/hand-eye-calibration`**
+> Integração do manipulador **Kinova Jaco Gen2** com punho curvo (`j2n6s300`) e câmera RGB-D **Intel RealSense D435** em configuração *eye-in-hand*, cobrindo validação cinemática (FK/IK), calibração extrínseca ($AX = XB$), percepção 3D e planejamento de ponto de vista ativo (*Active Viewpoint*).
 
-Este repositório contém a implementação e a validação da **cinemática direta (FK)** e **inversa (IK)** do robô **Kinova Jaco Gen2** com punho curvo (`j2n6s300`).
+---
 
-## Resultados Obtidos
+## 📊 Resultados Consolidados
 
-| Ambiente | Modelo | Validação | Erro de Posição | Erro de Orientação | Link |
+| Etapa | Ambiente | Modelo | Métrica Principal | Resultado | Código / Config |
 |---|---|---|---|---|---|
-| **Hardware Real** | `j2n6s300` | FK | **0,076 mm** | **0,0000°** | [Código](tests/fk/fk_dh_vs_tf.py) |
-| **Hardware Real** | `j2n6s300` | IK (Laço Fechado) | **0,076 mm** | — | [Código](tests/ik/ik_real_test.py) |
-| [Simulação](https://github.com/AnaHougaz/kinova_jaco_curved/tree/develop) | `j2n6s300` | FK / IK | 0,070 mm / 0,067 mm | 0,0009° | [Branch develop](https://github.com/AnaHougaz/kinova_jaco_curved/tree/develop) |
-| [Simulação](https://github.com/AnaHougaz/kinova_jaco) | `j2s6s300` | FK / IK | 0,085 mm / 0,070 mm | 0,010° | [Repo antigo](https://github.com/AnaHougaz/kinova_jaco) |
+| **Cinemática Direta (FK)** | Hardware Real | `j2n6s300` | Erro de Posição / Orientação | **0,076 mm** / **0,0000°** | [fk_dh_vs_tf.py](tests/fk/fk_dh_vs_tf.py) |
+| **Cinemática Inversa (IK)** | Hardware Real | `j2n6s300` | Erro em Laço Fechado | **0,076 mm** | [ik_real_test.py](tests/ik/ik_real_test.py) |
+| **FK / IK (Simulação)** | Gazebo | `j2n6s300` | Erro de Posição / Orientação | **0,070 mm** / **0,0009°** | [jaco_sim/](jaco_sim/) |
+| **Calibração Eye-in-Hand** | Gazebo + D435 | `j2n6s300` | Erro de Translação / Rotação | **3,69 mm** / **< 0,3°** | [handeye.yaml](jaco_perception/config/handeye.yaml) |
+| **Consistência Espacial** | Gazebo + D435 | `j2n6s300` | Desvio do Alvo na Base (`X, Y, Z`) | **[1,3; 1,9; 0,4] mm** | [calibrar_handeye.py](jaco_perception/scripts/calibrar_handeye.py) |
 
 ---
 
-## 🖥️ Rotina de Execução no Laboratório (Hardware Real)
+## 🎯 Calibração Eye-in-Hand (`j2n6s300` + RealSense D435)
 
-**Atenção:** No laboratório, o ROS roda **nativamente** (sem Docker) no Ubuntu 20.04. O modelo físico é o `j2n6s300`.
+Para projetar nuvens de pontos 3D e poses de preensão diretamente no referencial da base do robô (`j2n6s300_link_base`), foi realizada a calibração extrínseca **Eye-in-Hand** ($AX = XB$), estimando a transformação rígida $T_{\text{ee}}^{\text{cam}}$ entre o punho (`j2n6s300_end_effector`) e o sensor óptico da câmera.
 
-### 1. Preparar o Robô (Primeira vez)
-Ligue o robô e conecte o cabo USB. Para dar permissão de acesso ao ROS sem precisar de `sudo`:
-```bash
-echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="22cd", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kinova.rules
-sudo udevadm control --reload-rules
-sudo udevadm trigger
-```
+### Metodologia e Configuração Experimental
 
-### 2. Configurar a Rede do ROS
-O computador do laboratório deve reconhecer o próprio ROS como mestre.
-```bash
-export ROS_MASTER_URI=http://localhost:11311
-export ROS_HOSTNAME=192.168.13.100
-```
+* **Sensor e Resolução:** Intel RealSense D435 acoplada ao punho do Kinova Jaco 2 (`j2n6s300`), operando em `640×480`.
+* **Alvo de Calibração:** Tabuleiro de xadrez planar com padrão `9×6` cantos internos (**54 pontos de controle**) e quadrados de `30 mm`, posicionado sobre a bancada em `[0.250, -0.150, 0.0025] m`.
+* **Amostragem com Paralaxe:** Coleta automatizada ([coleta_poses_calibracao.py](jaco_perception/scripts/coleta_poses_calibracao.py)) de **10 poses** distintas com variação de altura (`0,41 m` a `0,55 m`), inclinação e deslocamento *off-center* em relação ao alvo para evitar degenerescências de rotação.
+* **Sincronização de Quadros:** Assinatura contínua no tópico `/camera/color/image_raw` aguardando novos quadros após a estabilização das juntas para evitar defasagem entre a leitura cinemática ($T_{\text{base}}^{\text{ee}}$ via `tf2`) e a estimativa visual ($T_{\text{cam}}^{\text{alvo}}$ via `cv2.solvePnP` com `SOLVEPNP_IPPE` e refinamento subpixel `cornerSubPix`).
 
-### 3. Iniciar o Driver do Robô (Terminal 1)
-```bash
-source ~/jaco_ws/devel/setup.bash
-roslaunch kinova_bringup kinova_robot.launch kinova_robotType:=j2n6s300
-```
-*(Deixe este terminal aberto. O robô dará um sinal de vida e os dedos podem se mover).*
+![Detecção dos 54 cantos internos e eixos 3D PnP](docs/images/tabuleiro_calibracao.png)
 
-### 4. Verificar o Tópico (Terminal 2)
-Abra outro terminal e confirme que o tópico das juntas está ativo.
-```bash
-source ~/jaco_ws/devel/setup.bash
-rostopic list | grep -i joint
-```
-O tópico correto é: `/j2n6s300_driver/out/joint_state`.
+### Comparativo de Solvers ($AX = XB$)
 
-### 5. Rodar os Testes (Terminal 3)
-Navegue até esta pasta do repositório e rode os scripts:
+Os cinco algoritmos clássicos do `cv2.calibrateHandEye` foram avaliados sobre as 10 amostras frente ao gabarito geométrico definido no URDF (`t = [0.0706, 0.0175, -0.0675] m`, `RPY = [0.0°, 0.0°, 0.0°]`):
 
-**Validação da FK (Cinemática Direta):**
-```bash
-source /opt/ros/noetic/setup.bash
-source ~/jaco_ws/devel/setup.bash
-python3 tests/fk/fk_dh_vs_tf.py
-```
+| Algoritmo | Translação `[x, y, z]` (m) | Erro de Translação | Rotação `RPY` (graus) |
+| :--- | :---: | :---: | :---: |
+| **ANDREFF (Selecionado)** | **`[0.0737, 0.0171, -0.0656]`** | **`3,69 mm`** | **`[-0.27, 0.13, -0.06]`** |
+| TSAI | `[0.0650, 0.0171, -0.0657]` | `5,92 mm` | `[-0.28, 0.13, -0.05]` |
+| PARK | `[0.0650, 0.0170, -0.0657]` | `5,92 mm` | `[-0.32, 0.13, -0.05]` |
+| HORAUD | `[0.0650, 0.0171, -0.0657]` | `5,92 mm` | `[-0.28, 0.13, -0.05]` |
+| DANIILIDIS | `[0.0639, 0.0172, -0.0655]` | `7,00 mm` | `[-0.26, 0.13, -0.06]` |
 
-**Validação da IK (Cinemática Inversa):**
-```bash
-python3 tests/ik/ik_real_test.py
-```
-⚠️ **Atenção:** O `ik_real_test.py` move o robô físico. Tenha certeza que o professor ou técnico está com o botão de emergência em mãos.
+### Resultados e Validação Espacial
+
+* **Precisão Extrínseca:** O solver **ANDREFF** atingiu erro euclidiano de translação de **3,69 mm** (desvio de `3,1 mm` em X, `0,4 mm` em Y e `1,9 mm` em Z) e erro angular máximo de **0,27°**, dentro da faixa de ruído nativo de profundidade da RealSense D435 na distância de trabalho (`~0,45 m`).
+* **Consistência na Base do Robô:** Ao reprojetar a pose do tabuleiro de todas as 10 amostras para o referencial `j2n6s300_link_base` usando a matriz calibrada ([handeye.yaml](jaco_perception/config/handeye.yaml)), obteve-se a posição média **`[0.2503, -0.1497, -0.0002] m`** com desvio padrão de **`[1,3 mm, 1,9 mm, 0,4 mm]`**.
 
 ---
 
-## 💻 Como rodar a Simulação (Notebook / Docker)
-
-Caso você queira reproduzir os testes da branch `develop` no seu computador pessoal, os comandos são:
+## 💻 Como Rodar a Simulação e a Calibração (Docker + Gazebo)
 
 ```bash
-# No host (fora do Docker)
+# 1. No host (fora do Docker)
 xhost +local:docker
 docker start -ai kinova_hardware
 
-# Dentro do container
-cd /root/catkin_ws
+# 2. Dentro do container: iniciar simulação + MoveIt + RealSense D435
 source /opt/ros/noetic/setup.bash
-source devel/setup.bash
+source /root/catkin_ws/devel/setup.bash
 roslaunch jaco_sim jaco_realsense.launch
-```
 
----
+# 3. Em outro terminal no container: reproduzir coleta e calibração hand-eye
+rosrun jaco_perception coleta_poses_calibracao.py
+rosrun jaco_perception calibrar_handeye.py
 
-## Estrutura do Código
+🖥️ Rotina de Execução no Laboratório (Hardware Real)
 
-```text
+No laboratório, o ROS roda nativamente (sem Docker) no Ubuntu 20.04 com o modelo físico j2n6s300:
+
+    Permissão USB (udev):
+    Bash
+
+    echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="22cd", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kinova.rules
+    sudo udevadm control --reload-rules && sudo udevadm trigger
+
+    Driver do robô (Terminal 1):
+    Bash
+
+    source ~/jaco_ws/devel/setup.bash
+    roslaunch kinova_bringup kinova_robot.launch kinova_robotType:=j2n6s300
+
+    Testes de FK e IK (Terminal 2):
+    Bash
+
+    source /opt/ros/noetic/setup.bash && source ~/jaco_ws/devel/setup.bash
+    python3 tests/fk/fk_dh_vs_tf.py
+    python3 tests/ik/ik_real_test.py
+
+        ⚠️ Atenção: O ik_real_test.py movimenta o robô físico. Mantenha o botão de emergência acessível.
+
+📁 Estrutura do Repositório
+Plaintext
+
 .
-├── src/
-│   ├── parameters.py       # Parâmetros geométricos (D1..D6, aa, d4b..d6b)
-│   └── dh_classic.py       # Implementação da matriz DH (sem T_base_to_0)
-│
-├── tests/
-│   ├── fk/
-│   │   ├── fk_urdf_vs_tf.py  # Validação via URDF
-│   │   └── fk_dh_vs_tf.py    # Validação via DH (principal)
-│   │
-│   └── ik/
-│       ├── ik_kdl_vs_fk.py   # Validação da IK no Gazebo
-│       └── ik_real_test.py   # Validação da IK no hardware
-│
-└── jaco_sim/               # Pacote ROS (usado apenas na branch develop)
-```
+├── docs/
+│   ├── contratos.md                # Contratos de tópicos, TFs e interfaces entre pacotes
+│   ├── roteiro-medicao-lab.md      # Procedimento de medição física no laboratório
+│   └── images/
+│       └── tabuleiro_calibracao.png
+├── jaco_sim/                       # Descrição URDF/Xacro (Jaco + D435), mundos Gazebo e launch files
+├── jaco_perception/                # Coleta de poses, calibração AX=XB (handeye.yaml) e percepção 3D
+├── jaco_active_viewpoint/          # Planejamento de próximo melhor ponto de vista (NBV)
+├── jaco_grasp/                     # Geração e filtragem de candidatos de preensão
+├── jaco_execution/                 # Máquina de estados e execução segura via MoveIt
+├── src/                            # Cinemática analítica DH (parameters.py, dh_classic.py)
+└── tests/                          # Suítes de validação (fk, ik, sim, perception, active, grasp, execution)
 
-### Principais diferenças desta branch
-*   **`src/dh_classic.py`:** A função `forward_kinematics_full` retorna a matriz clássica **sem** a matriz de correção `T_base_to_0` (pois para o punho curvo, a base do DH já coincide com o `link_base` do ROS).
-*   **Leitura de tópicos:** Os scripts leem o tópico `/j2n6s300_driver/out/joint_state` (driver do hardware) e não `/j2n6s300/joint_states` (simulação).
-
----
-
-## Solução de Problemas Comuns no Lab
-
-*   **Erro `KinovaCommException` (1015):** O robô está desligado, o cabo USB está solto ou a regra `udev` não foi aplicada. Verifique com `lsusb` se o dispositivo Kinova aparece.
-*   **Erro `timeout exceeded`:** O script está procurando o tópico no lugar errado. Confirme se o driver (`roslaunch kinova_bringup...`) está rodando no outro terminal.
-*   **Erro `Permission denied` (Linux):** O script tenta acessar o hardware sem permissão. Reaplique a regra `udev` e reconecte o cabo USB.
