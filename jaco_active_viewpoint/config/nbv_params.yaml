@@ -6,7 +6,7 @@ rgb_topic: "/camera/color/image_raw"
 camera_info_topic: "/camera/color/camera_info"
 cloud_topic: "/camera/depth/color/points"
 
-target_center: [-0.02, -0.26, 0.035]
+target_center: [-0.450, -0.260, 0.035]
 box_size: [0.06, 0.13, 0.09]
 roi_margin: 0.04
 voxel_resolution: 0.015

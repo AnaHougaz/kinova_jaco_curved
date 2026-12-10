@@ -157,7 +157,7 @@ def main():
         move_ou_cria(tabuleiro, "", base_to_world(-0.260, 0.280, -0.005))
 
     sdf_caixa = open("/root/catkin_ws/src/my_workspace/jaco_sim/models/caixa_micofenolato/model.sdf").read()
-    move_ou_cria("caixa_micofenolato", sdf_caixa, base_to_world(-0.020, 0.260, 0.040))
+    move_ou_cria("caixa_micofenolato", sdf_caixa, base_to_world(-0.450, 0.260, 0.040))
     print("Sincronizacao concluida.")
 
 

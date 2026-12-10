@@ -1,12 +1,7 @@
-<?xml version='1.0' encoding='utf-8'?>
-<sdf version="1.6">
-  <world name="jaco_lab">
-    <include>
-    <uri>model://caixa_micofenolato</uri>
-    <pose>0.28 -0.15 0.045 0 0 0</pose>
-    </include>
+<?xml version="1.0" ?>
+<sdf version="1.5">
+  <world name="default">
     <include><uri>model://ground_plane</uri></include>
     <include><uri>model://sun</uri></include>
-    <physics type="ode"><max_step_size>0.001</max_step_size><real_time_factor>1.0</real_time_factor></physics>
-    <model name="mesa_robo"><static>true</static><pose>-0.2850 -0.3300 -0.0300 0 0 0</pose><link name="link"><collision name="collision"><geometry><box><size>0.7300 1.6100 0.0400</size></box></geometry></collision><visual name="visual"><geometry><box><size>0.7300 1.6100 0.0400</size></box></geometry><material><ambient>0.72 0.58 0.42 1</ambient><diffuse>0.72 0.58 0.42 1</diffuse></material></visual></link></model><model name="parede_traseira"><static>true</static><pose>-0.7000 -0.3300 0.7400 0 0 0</pose><link name="link"><collision name="collision"><geometry><box><size>0.1000 2.0000 1.5000</size></box></geometry></collision><visual name="visual"><geometry><box><size>0.1000 2.0000 1.5000</size></box></geometry><material><ambient>0.88 0.88 0.85 1</ambient><diffuse>0.88 0.88 0.85 1</diffuse></material></visual></link></model><model name="impressora_3d"><static>true</static><pose>-0.2200 -0.7500 0.4100 0 0 0</pose><link name="link"><collision name="collision"><geometry><box><size>0.4400 0.4200 0.8400</size></box></geometry></collision><visual name="visual"><geometry><box><size>0.4400 0.4200 0.8400</size></box></geometry><material><ambient>0.20 0.22 0.25 1</ambient><diffuse>0.20 0.22 0.25 1</diffuse></material></visual></link></model><model name="mesa_pc_frente"><static>true</static><pose>0.7500 0.0000 -0.0300 0 0 0</pose><link name="link"><collision name="collision"><geometry><box><size>0.5000 1.2000 0.0400</size></box></geometry></collision><visual name="visual"><geometry><box><size>0.5000 1.2000 0.0400</size></box></geometry><material><ambient>0.72 0.58 0.42 1</ambient><diffuse>0.72 0.58 0.42 1</diffuse></material></visual></link></model><model name="pc_frente"><static>true</static><pose>0.6300 0.0000 0.1750 0 0 0</pose><link name="link"><collision name="collision"><geometry><box><size>0.1800 0.4200 0.3700</size></box></geometry></collision><visual name="visual"><geometry><box><size>0.1800 0.4200 0.3700</size></box></geometry><material><ambient>0.15 0.15 0.18 1</ambient><diffuse>0.15 0.15 0.18 1</diffuse></material></visual></link></model></world>
+  </world>
 </sdf>
