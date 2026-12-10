@@ -2,7 +2,7 @@
 
 Este mapa conecta os comandos executados no terminal do **Host Ubuntu** com os processos que rodam dentro do container **`kinova_hardware`** (ROS Noetic), seus efeitos no **Gazebo / MoveIt / RViz** e os arquivos gerados no repositório.
 
-> **Notas relacionadas:** [[ESTADO]] | [[contratos]] | [[comandos]] | [[fase_2]]
+> **Notas relacionadas:** [[ESTADO]] | [[contratos]] | [[comandos]]
 
 ---
 
