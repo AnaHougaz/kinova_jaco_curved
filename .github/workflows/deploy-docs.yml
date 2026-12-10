@@ -29,13 +29,16 @@ jobs:
         with:
           node-version: 22
 
-      - name: Clonar e configurar Quartz v4
+      - name: Clonar e configurar Quartz
         run: |
           git clone --depth 1 https://github.com/jackyzha0/quartz.git /tmp/quartz
           cd /tmp/quartz
           npm ci
+          sed -i 's|baseUrl: ".*"|baseUrl: "anahougaz.github.io/kinova_jaco_curved"|g' quartz.config.ts
+          sed -i 's|pageTitle: ".*"|pageTitle: "Kinova Jaco — Docs"|g' quartz.config.ts
           rm -rf content/*
           cp -r "$GITHUB_WORKSPACE/docs/." content/
+          rm -rf content/.obsidian
           cp content/pipeline/00_Mapa_Arquitetura.md content/index.md
           npx quartz build
 
