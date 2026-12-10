@@ -1,46 +1,44 @@
 #!/usr/bin/env python3
 import sys
-import yaml
 import rospy
 import moveit_commander
 from geometry_msgs.msg import PoseStamped
 
-def box(scene, name, sx, sy, sz, x, y, z, frame="world"):
-    pose = PoseStamped()
-    pose.header.frame_id = frame
-    pose.pose.position.x, pose.pose.position.y, pose.pose.position.z = x, y, z
-    pose.pose.orientation.w = 1.0
-    scene.add_box(name, pose, size=(sx, sy, sz))
+LADO = -1.0  # multiplica todos os Y
+
+
+def make_pose(frame_id, x, y, z):
+    p = PoseStamped()
+    p.header.frame_id = frame_id
+    p.pose.position.x = x
+    p.pose.position.y = LADO * y
+    p.pose.position.z = z
+    p.pose.orientation.w = 1.0
+    return p
+
 
 def main():
-    rospy.init_node("planning_scene_lab")
-    path = rospy.get_param("~layout", "/root/catkin_ws/src/my_workspace/lab_layout.yaml")
-    with open(path) as f:
-        L = yaml.safe_load(f)
-    m, a = L["medidas"], L["alturas"]
-    mg = L["seguranca"]["margem_moveit_m"]
-    faltando = [k for k, v in m.items() if v is None]
-    if faltando:
-        rospy.logerr("Medidas faltando no YAML: %s", faltando)
-        sys.exit(1)
-    scene = moveit_commander.PlanningSceneInterface()
+    moveit_commander.roscpp_initialize(sys.argv)
+    rospy.init_node("planning_scene_lab", anonymous=True)
+
+    scene = moveit_commander.PlanningSceneInterface(synchronous=True)
     rospy.sleep(1.0)
-    A, B, C = m["A_base_ate_parede"], m["B_base_ate_borda_esquerda"], m["C_base_ate_impressora"]
-    D, E, F = m["D_base_ate_borda_frente"], m["E_vao_entre_mesas"], m["F_borda_ate_computador"]
-    P1, P2 = m["P1_impressora_largura_y"], m["P2_impressora_profundidade_x"]
-    h_imp, h_parede = a["impressora_altura"], a["parede_altura_modelo"]
-    box(scene, "parede", 0.1 + mg, 3.0, h_parede, -(A + 0.05), 0.0, h_parede / 2)
-    d_par = L["impressora"]["distancia_ate_parede"] or 0.0
-    box(scene, "impressora_3d", P2 + mg, P1 + mg, h_imp, -(A - d_par - P2 / 2), (C + P1 / 2), h_imp / 2)
-    larg = L["mesas"]["mesa_robo_largura_y"]
-    box(scene, "mesa_robo", A + D, larg, 0.8, (D - A) / 2, -(B - larg / 2), -0.4)
-    prof_pc, larg_pc = L["mesas"]["mesa_pc_profundidade_x"], L["mesas"]["mesa_pc_largura_y"]
-    dz = a["mesa_pc_diferenca_z"] or 0.0
-    box(scene, "mesa_pc", prof_pc, larg_pc, 0.8, D + E + prof_pc / 2, 0.0, dz - 0.4)
-    h_pc = a["computador_altura"]
-    box(scene, "computador", 0.3 + mg, 0.55 + mg, h_pc, D + E + F + 0.15, 0.0, dz + h_pc / 2)
-    rospy.loginfo("Obstaculos do laboratorio publicados na planning scene.")
-    rospy.spin()
+
+    for name in ("mesa_robo", "parede_traseira", "impressora_3d", "pc_frente", "caixa_micofenolato"):
+        scene.remove_world_object(name)
+
+    ref_frame = "j2n6s300_link_base"
+
+    scene.add_box("mesa_robo",          make_pose(ref_frame, x=-0.285, y=-0.330, z=-0.030), size=(0.73, 1.61, 0.04))
+    scene.add_box("parede_traseira",    make_pose(ref_frame, x=-0.700, y=-0.330, z=0.740),  size=(0.10, 2.00, 1.50))
+    # Impressora: lado oposto ao que estava antes
+    scene.add_box("impressora_3d",      make_pose(ref_frame, x=-0.220, y=-0.750, z=0.410),  size=(0.44, 0.42, 0.84))
+    scene.add_box("pc_frente",          make_pose(ref_frame, x=0.630,  y=0.000,  z=0.175),  size=(0.18, 0.42, 0.37))
+    # Remedio: onde a impressora aparecia antes
+    scene.add_box("caixa_micofenolato", make_pose(ref_frame, x=-0.450, y=0.260,  z=0.035),  size=(0.06, 0.13, 0.09))
+
+    rospy.loginfo("Cena MoveIt atualizada: %s", scene.get_known_object_names())
+
 
 if __name__ == "__main__":
     main()

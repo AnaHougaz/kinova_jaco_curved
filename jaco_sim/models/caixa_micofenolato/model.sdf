@@ -1,0 +1,40 @@
+<?xml version="1.0" ?>
+<sdf version="1.6">
+  <model name="caixa_micofenolato">
+    <static>true</static>
+    <link name="link">
+      <!-- Corpo da caixa: X=0.06m (profundidade), Y=0.13m (largura), Z=0.09m (altura) -->
+      <collision name="collision">
+        <geometry>
+          <box><size>0.06 0.13 0.09</size></box>
+        </geometry>
+      </collision>
+
+      <visual name="corpo_visual">
+        <geometry>
+          <box><size>0.06 0.13 0.09</size></box>
+        </geometry>
+        <material>
+          <ambient>0.88 0.88 0.86 1</ambient>
+          <diffuse>0.90 0.90 0.88 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+
+      <!-- Face frontal em +X (inicialmente de costas para a base do robo em x=0) -->
+      <visual name="rotulo_frente">
+        <pose>0.0306 0 0 0 0 0</pose>
+        <geometry>
+          <box><size>0.001 0.128 0.088</size></box>
+        </geometry>
+        <material>
+          <script>
+            <uri>model://caixa_micofenolato/materials/scripts</uri>
+            <uri>model://caixa_micofenolato/materials/textures</uri>
+            <name>CaixaMicofenolato/Frente</name>
+          </script>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

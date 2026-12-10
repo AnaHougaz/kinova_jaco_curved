@@ -1,0 +1,28 @@
+base_frame: "j2n6s300_link_base"
+ee_frame: "j2n6s300_end_effector"
+camera_frame: "camera_calibrada_optical"
+
+rgb_topic: "/camera/color/image_raw"
+camera_info_topic: "/camera/color/camera_info"
+cloud_topic: "/camera/depth/color/points"
+
+target_center: [-0.02, -0.26, 0.035]
+box_size: [0.06, 0.13, 0.09]
+roi_margin: 0.04
+voxel_resolution: 0.015
+
+candidate_radii: [0.26, 0.32]
+azimuth_deg: [-35, -15, 0, 15, 35, 180]
+elevation_deg: [22, 32]
+min_z_clearance: 0.12
+
+max_views: 8
+min_coverage_ratio: 0.85
+travel_penalty: 12.0
+moveit_velocity_scale: 0.15
+moveit_accel_scale: 0.15
+
+ocr_target_tokens: ["MICOFENOLATO", "MOFETILA"]
+ocr_min_similarity: 0.72
+stop_on_ocr_success: true
+log_output_path: "/root/catkin_ws/src/my_workspace/jaco_active_viewpoint/config/nbv_resultado.json"

@@ -1,0 +1,8 @@
+<launch>
+  <arg name="joint_states_topic" default="/j2n6s300/joint_states" />
+
+  <node pkg="jaco_active_viewpoint" type="nbv_node.py" name="nbv_active_viewpoint" output="screen">
+    <remap from="joint_states" to="$(arg joint_states_topic)" />
+    <rosparam command="load" file="$(find jaco_active_viewpoint)/config/nbv_params.yaml" />
+  </node>
+</launch>
