@@ -36,10 +36,12 @@ jobs:
           npm ci
           sed -i 's|baseUrl: ".*"|baseUrl: "anahougaz.github.io/kinova_jaco_curved"|g' quartz.config.ts
           sed -i 's|pageTitle: ".*"|pageTitle: "Kinova Jaco — Docs"|g' quartz.config.ts
+          sed -i 's|fontSize: [0-9.]*|fontSize: 0.45|g' quartz.layout.ts || true
+          sed -i 's|repelForce: [0-9.]*|repelForce: 0.7|g' quartz.layout.ts || true
           rm -rf content/*
           cp -r "$GITHUB_WORKSPACE/docs/." content/
-          rm -rf content/.obsidian
-          cp content/pipeline/00_Mapa_Arquitetura.md content/index.md
+          rm -rf content/.obsidian content/notes
+          cp content/pipeline/Mapa.md content/index.md
           npx quartz build
 
       - name: Upload do artefato GitHub Pages
