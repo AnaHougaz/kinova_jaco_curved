@@ -1,6 +1,6 @@
 base_frame: "j2n6s300_link_base"
 ee_frame: "j2n6s300_end_effector"
-camera_frame: "camera_calibrada_optical"
+camera_frame: "camera_color_optical_frame"
 
 rgb_topic: "/camera/color/image_raw"
 camera_info_topic: "/camera/color/camera_info"
