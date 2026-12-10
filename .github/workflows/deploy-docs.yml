@@ -29,9 +29,9 @@ jobs:
         with:
           node-version: 22
 
-      - name: Clonar e configurar Quartz
+      - name: Clonar e configurar Quartz v4
         run: |
-          git clone --depth 1 https://github.com/jackyzha0/quartz.git /tmp/quartz
+          git clone --depth 1 --branch v4 https://github.com/jackyzha0/quartz.git /tmp/quartz
           cd /tmp/quartz
           npm ci
           sed -i 's|baseUrl: ".*"|baseUrl: "anahougaz.github.io/kinova_jaco_curved"|g' quartz.config.ts
