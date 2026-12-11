@@ -4,3 +4,15 @@ __pycache__/
 pycache/
 docs/.obsidian/workspace*.json
 docs/.obsidian/workspace*.json
+
+# med_detector (dados, checkpoints e venv)
+med_detector/data/
+med_detector/outputs/
+med_detector/.venv/
+med_detector/__pycache__/
+
+# med_detector (dados, checkpoints e venv)
+med_detector/data/
+med_detector/outputs/
+med_detector/.venv/
+med_detector/__pycache__/
