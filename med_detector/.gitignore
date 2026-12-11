@@ -1,0 +1,4 @@
+med_detector/data/
+med_detector/outputs/
+med_detector/.venv/
+med_detector/__pycache__/
