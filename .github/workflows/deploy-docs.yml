@@ -5,6 +5,7 @@ on:
     branches: ["main", "master"]
     paths:
       - "docs/**"
+      - "scripts/generate_lit_page.py"
       - ".github/workflows/deploy-docs.yml"
   workflow_dispatch:
 
@@ -23,6 +24,16 @@ jobs:
     steps:
       - name: Checkout do repositório
         uses: actions/checkout@v4
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Gerar revisão literária do Zotero
+        run: |
+          pip install pybtex
+          python3 scripts/generate_lit_page.py
 
       - name: Instalar Node.js 22
         uses: actions/setup-node@v4
