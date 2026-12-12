@@ -52,6 +52,7 @@ jobs:
           rm -rf content/*
           cp -r "$GITHUB_WORKSPACE/docs/." content/
           rm -rf content/.obsidian content/notes
+          find content -depth \( -iname "contratos" -o -iname "contratos.md" -o -iname "estado" -o -iname "estado.md" \) -exec rm -rf {} +
           cp content/pipeline/Mapa.md content/index.md
           npx quartz build
 
