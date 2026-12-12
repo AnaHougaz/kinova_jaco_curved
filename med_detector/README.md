@@ -94,3 +94,4 @@ python3 plot_occlusion_csv.py
 
 # 6. Inferência com OCR genérico (PaddleOCR com fallback para EasyOCR)
 python3 infer_ocr.py --image data/images/test/<sua_imagem>.jpg
+``` 
