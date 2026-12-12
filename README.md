@@ -1,34 +1,109 @@
-# Kinova Jaco — Percepção ativa para preensão (TCC)
+# Kinova Jaco Gen2 (`j2n6s300`) — Cinemática, Calibração Eye-in-Hand e Percepção Ativa
 
-Trabalho de Conclusão de Curso em Engenharia de Controle e Automação (UFBA), orientado pelo Prof. André Scolari.
+> 🌿 **Branch atual: `feat/hand-eye-calibration`**
+> Integração do manipulador **Kinova Jaco Gen2** com punho curvo (`j2n6s300`) e câmera RGB-D **Intel RealSense D435** em configuração *eye-in-hand*, cobrindo validação cinemática (FK/IK), calibração extrínseca ($AX = XB$), percepção 3D e planejamento de ponto de vista ativo (*Active Viewpoint*).
 
-**Proposta (Opção C — planejamento ativo de vistas):** com uma câmera RGB-D montada no punho do Kinova Jaco (`j2n6s300`, configuração *eye-in-hand*), selecionar uma segunda vista da câmera reduz as falhas de preensão causadas por oclusões (do próprio braço ou de obstáculos do laboratório) em comparação com uma câmera parada?
+---
 
-**Metodologia:** implementar e validar cada etapa em simulação (Gazebo + MoveIt + RealSense simulada) e só depois testar no robô real. Comparação controlada entre vista única e estratégia de vistas ativas, com métricas de taxa de sucesso de preensão, número de vistas, distância percorrida pela câmera, tempo de ciclo e taxa de vistas válidas.
+## 📊 Resultados Consolidados
 
-**Referências principais:** Active Grasp (IROS 2022), Multi-View Picking (ICRA 2019), VGN (CoRL 2020), GG-CNN (RSS 2018 / IJRR 2020), easy_handeye.
+| Etapa | Ambiente | Modelo | Métrica Principal | Resultado | Código / Config |
+|---|---|---|---|---|---|
+| **Cinemática Direta (FK)** | Hardware Real | `j2n6s300` | Erro de Posição / Orientação | **0,076 mm** / **0,0000°** | [fk_dh_vs_tf.py](tests/fk/fk_dh_vs_tf.py) |
+| **Cinemática Inversa (IK)** | Hardware Real | `j2n6s300` | Erro em Laço Fechado | **0,076 mm** | [ik_real_test.py](tests/ik/ik_real_test.py) |
+| **FK / IK (Simulação)** | Gazebo | `j2n6s300` | Erro de Posição / Orientação | **0,070 mm** / **0,0009°** | [jaco_sim/](jaco_sim/) |
+| **Calibração Eye-in-Hand** | Gazebo + D435 | `j2n6s300` | Erro de Translação / Rotação | **3,69 mm** / **< 0,3°** | [handeye.yaml](jaco_perception/config/handeye.yaml) |
+| **Consistência Espacial** | Gazebo + D435 | `j2n6s300` | Desvio do Alvo na Base (`X, Y, Z`) | **[1,3; 1,9; 0,4] mm** | [calibrar_handeye.py](jaco_perception/scripts/calibrar_handeye.py) |
 
-## Roadmap
+---
 
-| Fase | Branch | Entrega | Arquivos a criar |
-|---|---|---|---|
-| 0 — Ambiente e cinemática ✅ | `main` | Container ROS Noetic, FK/DH validado, IK numérico (IKFast), pose HOME, câmera no Gazebo | `Dockerfile`, `jaco_sim/launch/jaco_realsense.launch`, `jaco_sim/urdf/jaco_with_camera.xacro`, `tests/fk/fk_dh_vs_tf.py`, `tests/ik/ik_kdl_vs_fk.py` |
-| 1 — Cena do laboratório 🟡 | `feat/lab-scene` | Cena de obstáculos (parede, impressora 3D, computador) no Gazebo e na planning scene do MoveIt, com medidas reais do lab | `lab_layout.yaml`, `jaco_sim/scripts/gerar_cena.py`, `jaco_sim/worlds/jaco_lab.world`, `jaco_sim/launch/jaco_lab.launch`, `jaco_sim/scripts/planning_scene_lab.py`, `jaco_sim/scripts/teste_movimento.py`, `docs/roteiro-medicao-lab.md` |
-| 2 — Calibração hand-eye | `feat/hand-eye-calibration` | Transformação câmera→efetuador (T_EC) estimada em simulação e no robô real; alvos conhecidos localizados no referencial da base | `jaco_perception/package.xml`, `jaco_perception/launch/handeye_calibration.launch`, `jaco_perception/config/handeye.yaml`, `jaco_perception/scripts/coleta_poses_calibracao.py`, `tests/perception/test_handeye.py` |
-| 3 — Percepção RGB-D | `feat/rgbd-perception` | Segmentação do objeto, estimativa de pose 3D no referencial da base e métrica de visibilidade (visível / parcialmente ocluso / perdido) | `jaco_perception/scripts/deteccao_objeto.py`, `jaco_perception/scripts/estimativa_pose.py`, `jaco_perception/scripts/visibilidade.py`, `jaco_perception/msg/ObjetoDetectado.msg`, `jaco_perception/launch/percepcao.launch`, `tests/perception/test_deteccao.py` |
-| 4 — Estimação de preensão (vista única) | `feat/grasp-estimation` | Baseline: preensão estimada de uma única vista, pré-preensão alcançável e sem colisão no MoveIt | `jaco_grasp/package.xml`, `jaco_grasp/scripts/estimativa_grasp.py`, `jaco_grasp/scripts/pre_grasp.py`, `jaco_grasp/config/grasp.yaml`, `jaco_grasp/launch/grasp.launch`, `tests/grasp/test_estimativa.py` |
-| 5 — Percepção ativa (multi-view) | `feat/active-viewpoint` | Política de próxima vista: laço mover → observar → reavaliar visibilidade até recuperar o objeto, respeitando a planning scene | `jaco_active_perception/package.xml`, `jaco_active_perception/scripts/next_best_view.py`, `jaco_active_perception/scripts/laco_percepcao_ativa.py`, `jaco_active_perception/config/viewpoints.yaml`, `jaco_active_perception/launch/percepcao_ativa.launch`, `tests/active/test_laco.py` |
-| 6 — Execução e experimentos | `feat/grasp-execution` | Ciclos completos de preensão em simulação e no robô real; comparação vista única × multi-view com métricas registradas | `jaco_grasp/scripts/executar_grasp.py`, `jaco_grasp/scripts/registrar_experimento.py`, `experiments/protocolo.md`, `experiments/cenarios.yaml`, `experiments/analise_resultados.py` |
-| 7 — Escrita e defesa | `docs/tcc-writing` | Texto do TCC, tabelas e gráficos dos experimentos, vídeos de demonstração e apresentação | `docs/tcc/capitulos/`, `docs/tcc/figuras/`, `docs/apresentacao-defesa.md` |
+## 🎯 Calibração Eye-in-Hand (`j2n6s300` + RealSense D435)
 
-## Fluxo de trabalho
+Para projetar nuvens de pontos 3D e poses de preensão diretamente no referencial da base do robô (`j2n6s300_link_base`), foi realizada a calibração extrínseca **Eye-in-Hand** ($AX = XB$), estimando a transformação rígida $T_{\text{ee}}^{\text{cam}}$ entre o punho (`j2n6s300_end_effector`) e o sensor óptico da câmera.
 
-- Uma branch por fase, a partir da anterior validada; merge na `main` após a entrega demonstrada em simulação (log + confirmação visual/funcional).
-- Validação em simulação segue o fluxo dos 4 terminais no container `kinova_hardware`: T1 Gazebo (`jaco_realsense.launch`), T2 MoveIt/RViz, T3 planning scene, T4 teste — todos abertos; `rosparam set /use_sim_time true` nos terminais de teste.
-- Testes no robô real: ROS nativo no laboratório, `kinova_bringup` com `kinova_robotType:=j2n6s300`, sempre com botão de emergência acessível.
+### Metodologia e Configuração Experimental
 
-## Ambiente
+- **Sensor e Resolução:** Intel RealSense D435 acoplada ao punho do Kinova Jaco 2 (`j2n6s300`), operando em `640×480`.
+- **Alvo de Calibração:** Tabuleiro de xadrez planar com padrão `9×6` cantos internos (**54 pontos de controle**) e quadrados de `30 mm`, posicionado sobre a bancada em `[0.250, -0.150, 0.0025] m`.
+- **Amostragem com Paralaxe:** Coleta automatizada ([coleta_poses_calibracao.py](jaco_perception/scripts/coleta_poses_calibracao.py)) de **10 poses** distintas com variação de altura (`0,41 m` a `0,55 m`), inclinação e deslocamento *off-center* em relação ao alvo para evitar degenerescências de rotação.
+- **Sincronização de Quadros:** Assinatura contínua no tópico `/camera/color/image_raw` aguardando novos quadros após a estabilização das juntas para evitar defasagem entre a leitura cinemática ($T_{\text{base}}^{\text{ee}}$ via `tf2`) e a estimativa visual ($T_{\text{cam}}^{\text{alvo}}$ via `cv2.solvePnP` com `SOLVEPNP_IPPE` e refinamento subpixel `cornerSubPix`).
 
-- ROS 1 Noetic em Docker (container `kinova_hardware`, workspace `/root/catkin_ws`, repo montado em `src/my_workspace`).
-- Simulação: Gazebo + MoveIt (IKFast) + RealSense simulada (`/camera/color/image_raw`, `/camera/depth/image_raw`).
-- Hardware: Kinova Jaco `j2n6s300` (punho não esférico — IK numérico; o IK de Pieper do modelo `j2s6s300` não se aplica).
+![Detecção dos 54 cantos internos e eixos 3D PnP](docs/images/tabuleiro_calibracao.png)
+
+### Comparativo de Solvers ($AX = XB$)
+
+Os cinco algoritmos clássicos do `cv2.calibrateHandEye` foram avaliados sobre as 10 amostras frente ao gabarito geométrico definido no URDF (`t = [0.0706, 0.0175, -0.0675] m`, `RPY = [0.0°, 0.0°, 0.0°]`):
+
+| Algoritmo | Translação `[x, y, z]` (m) | Erro de Translação | Rotação `RPY` (graus) |
+| :--- | :---: | :---: | :---: |
+| **ANDREFF (Selecionado)** | **`[0.0737, 0.0171, -0.0656]`** | **`3,69 mm`** | **`[-0.27, 0.13, -0.06]`** |
+| TSAI | `[0.0650, 0.0171, -0.0657]` | `5,92 mm` | `[-0.28, 0.13, -0.05]` |
+| PARK | `[0.0650, 0.0170, -0.0657]` | `5,92 mm` | `[-0.32, 0.13, -0.05]` |
+| HORAUD | `[0.0650, 0.0171, -0.0657]` | `5,92 mm` | `[-0.28, 0.13, -0.05]` |
+| DANIILIDIS | `[0.0639, 0.0172, -0.0655]` | `7,00 mm` | `[-0.26, 0.13, -0.06]` |
+
+### Resultados e Validação Espacial
+
+- **Precisão Extrínseca:** O solver **ANDREFF** atingiu erro euclidiano de translação de **3,69 mm** (desvio de `3,1 mm` em X, `0,4 mm` em Y e `1,9 mm` em Z) e erro angular máximo de **0,27°**, dentro da faixa de ruído nativo de profundidade da RealSense D435 na distância de trabalho (`~0,45 m`).
+- **Consistência na Base do Robô:** Ao reprojetar a pose do tabuleiro de todas as 10 amostras para o referencial `j2n6s300_link_base` usando a matriz calibrada ([handeye.yaml](jaco_perception/config/handeye.yaml)), obteve-se a posição média **`[0.2503, -0.1497, -0.0002] m`** com desvio padrão de **`[1,3 mm, 1,9 mm, 0,4 mm]`**.
+
+---
+
+## 💻 Como Rodar a Simulação e a Calibração (Docker + Gazebo)
+
+```bash
+# 1. No host (fora do Docker)
+xhost +local:docker
+docker start -ai kinova_hardware
+
+# 2. Dentro do container: iniciar simulação + MoveIt + RealSense D435
+source /opt/ros/noetic/setup.bash
+source /root/catkin_ws/devel/setup.bash
+roslaunch jaco_sim jaco_realsense.launch
+
+# 3. Em outro terminal no container: reproduzir coleta e calibração hand-eye
+rosrun jaco_perception coleta_poses_calibracao.py
+rosrun jaco_perception calibrar_handeye.py
+
+🖥️ Rotina de Execução no Laboratório (Hardware Real)
+
+No laboratório, o ROS roda nativamente (sem Docker) no Ubuntu 20.04 com o modelo físico j2n6s300:
+
+    Permissão USB (udev):
+    Bash
+
+    echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="22cd", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kinova.rules
+    sudo udevadm control --reload-rules && sudo udevadm trigger
+
+    Driver do robô (Terminal 1):
+    Bash
+
+    source ~/jaco_ws/devel/setup.bash
+    roslaunch kinova_bringup kinova_robot.launch kinova_robotType:=j2n6s300
+
+    Testes de FK e IK (Terminal 2):
+    Bash
+
+    source /opt/ros/noetic/setup.bash && source ~/jaco_ws/devel/setup.bash
+    python3 tests/fk/fk_dh_vs_tf.py
+    python3 tests/ik/ik_real_test.py
+
+    ⚠️ Atenção: O ik_real_test.py movimenta o robô físico. Mantenha o botão de emergência acessível.
+
+📁 Estrutura do Repositório
+Plaintext
+
+.
+├── docs/
+│   ├── contratos.md                # Contratos de tópicos, TFs e interfaces entre pacotes
+│   ├── roteiro-medicao-lab.md      # Procedimento de medição física no laboratório
+│   └── images/
+│       └── tabuleiro_calibracao.png
+├── jaco_sim/                       # Descrição URDF/Xacro (Jaco + D435), mundos Gazebo e launch files
+├── jaco_perception/                # Coleta de poses, calibração AX=XB (handeye.yaml) e percepção 3D
+├── jaco_active_viewpoint/          # Planejamento de próximo melhor ponto de vista (NBV)
+├── jaco_grasp/                     # Geração e filtragem de candidatos de preensão
+├── jaco_execution/                 # Máquina de estados e execução segura via MoveIt
+├── src/                            # Cinemática analítica DH (parameters.py, dh_classic.py)
+└── tests/                          # Suítes de validação (fk, ik, sim, perception, active, grasp, execution)
+
