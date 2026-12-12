@@ -1,16 +1,47 @@
 import json
-import random
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+import albumentations as A
+import numpy as np
 import torch
 from PIL import Image
 from torch.utils.data import Dataset
-from torchvision.transforms import ColorJitter, functional as F
+from torchvision.transforms import functional as F
+
+
+def build_transforms(is_train: bool) -> A.Compose:
+    if is_train:
+        transforms = [
+            A.HorizontalFlip(p=0.5),
+            A.RandomBrightnessContrast(brightness_limit=0.25, contrast_limit=0.25, p=0.5),
+            A.HueSaturationValue(hue_shift_limit=10, sat_shift_limit=20, val_shift_limit=20, p=0.3),
+            A.OneOf(
+                [
+                    A.MotionBlur(blur_limit=5, p=1.0),
+                    A.GaussianBlur(blur_limit=(3, 5), p=1.0),
+                ],
+                p=0.25,
+            ),
+            A.Perspective(scale=(0.02, 0.06), p=0.3),
+            A.GaussNoise(p=0.2),
+        ]
+    else:
+        transforms = []
+
+    return A.Compose(
+        transforms,
+        bbox_params=A.BboxParams(
+            format="pascal_voc",
+            label_fields=["class_labels"],
+            min_visibility=0.2,
+            clip=True,
+        ),
+    )
 
 
 class CocoMedicationDataset(Dataset):
-    """Dataset PyTorch para detecção de objetos no formato COCO (Roboflow)."""
+    """Dataset PyTorch para COCO (Roboflow) com Albumentations."""
 
     def __init__(
         self,
@@ -18,18 +49,12 @@ class CocoMedicationDataset(Dataset):
         ann_file: Path,
         valid_category_ids: Tuple[int, ...] = (1, 2, 3),
         is_train: bool = False,
-        hflip_prob: float = 0.5,
-        color_jitter_prob: float = 0.4,
+        **kwargs,
     ) -> None:
         self.img_dir = Path(img_dir)
         self.ann_file = Path(ann_file)
         self.valid_category_ids = set(valid_category_ids)
-        self.is_train = is_train
-        self.hflip_prob = hflip_prob
-        self.color_jitter_prob = color_jitter_prob
-        self.color_jitter = ColorJitter(
-            brightness=0.25, contrast=0.25, saturation=0.2, hue=0.03
-        )
+        self.transforms = build_transforms(is_train)
 
         if not self.ann_file.exists():
             raise FileNotFoundError(f"Arquivo de anotações não encontrado: {self.ann_file}")
@@ -44,7 +69,6 @@ class CocoMedicationDataset(Dataset):
 
         for ann in coco.get("annotations", []):
             cat_id = int(ann["category_id"])
-            # Ignora supercategoria id=0 ("objects") caso apareça em alguma anotação
             if cat_id not in self.valid_category_ids:
                 continue
             img_id = int(ann["image_id"])
@@ -59,13 +83,11 @@ class CocoMedicationDataset(Dataset):
         img_id = int(img_info["id"])
         img_path = self.img_dir / img_info["file_name"]
 
-        image = Image.open(img_path).convert("RGB")
-        width, height = image.size
+        image_np = np.array(Image.open(img_path).convert("RGB"))
+        height, width = image_np.shape[:2]
 
         boxes: List[List[float]] = []
         labels: List[int] = []
-        areas: List[float] = []
-        iscrowd: List[int] = []
 
         for ann in self.anns_by_img.get(img_id, []):
             x, y, w, h = ann["bbox"]
@@ -73,42 +95,32 @@ class CocoMedicationDataset(Dataset):
             y1 = max(0.0, float(y))
             x2 = min(float(width), float(x + w))
             y2 = min(float(height), float(y + h))
-
-            # Descarta caixas degeneradas
             if (x2 - x1) <= 1.0 or (y2 - y1) <= 1.0:
                 continue
-
             boxes.append([x1, y1, x2, y2])
             labels.append(int(ann["category_id"]))
-            areas.append(float(ann.get("area", (x2 - x1) * (y2 - y1))))
-            iscrowd.append(int(ann.get("iscrowd", 0)))
 
-        if boxes:
-            boxes_t = torch.tensor(boxes, dtype=torch.float32)
-            labels_t = torch.tensor(labels, dtype=torch.int64)
-            areas_t = torch.tensor(areas, dtype=torch.float32)
-            iscrowd_t = torch.tensor(iscrowd, dtype=torch.int64)
+        transformed = self.transforms(
+            image=image_np,
+            bboxes=boxes,
+            class_labels=labels,
+        )
+        image_aug = transformed["image"]
+        boxes_aug = transformed["bboxes"]
+        labels_aug = transformed["class_labels"]
+
+        if boxes_aug:
+            boxes_t = torch.tensor(boxes_aug, dtype=torch.float32)
+            labels_t = torch.tensor(labels_aug, dtype=torch.int64)
+            areas_t = (boxes_t[:, 2] - boxes_t[:, 0]) * (boxes_t[:, 3] - boxes_t[:, 1])
+            iscrowd_t = torch.zeros((len(boxes_aug),), dtype=torch.int64)
         else:
             boxes_t = torch.zeros((0, 4), dtype=torch.float32)
             labels_t = torch.zeros((0,), dtype=torch.int64)
             areas_t = torch.zeros((0,), dtype=torch.float32)
             iscrowd_t = torch.zeros((0,), dtype=torch.int64)
 
-        # Data augmentation apenas no treino
-        if self.is_train:
-            if random.random() < self.color_jitter_prob:
-                image = self.color_jitter(image)
-
-            if random.random() < self.hflip_prob:
-                image = F.hflip(image)
-                if boxes_t.numel() > 0:
-                    old_x1 = boxes_t[:, 0].clone()
-                    old_x2 = boxes_t[:, 2].clone()
-                    boxes_t[:, 0] = width - old_x2
-                    boxes_t[:, 2] = width - old_x1
-
-        image_t = F.to_tensor(image)
-
+        image_t = F.to_tensor(image_aug)
         target = {
             "boxes": boxes_t,
             "labels": labels_t,
@@ -119,6 +131,5 @@ class CocoMedicationDataset(Dataset):
         return image_t, target
 
 
-def collate_fn(batch: List[Tuple[torch.Tensor, Dict[str, torch.Tensor]]]):
-    """Necessário para detectores Torchvision (listas de tensores com tamanhos variados)."""
+def collate_fn(batch):
     return tuple(zip(*batch))

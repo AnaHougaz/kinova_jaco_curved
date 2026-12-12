@@ -1,0 +1,36 @@
+name: Build and Deploy Docs (Zotero + MkDocs)
+
+on:
+  push:
+    branches: [main, feat/med-detector-pytorch]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar MkDocs Material e parser BibTeX
+        run: |
+          pip install mkdocs-material mkdocs-bibtex bibtexparser
+
+      - name: Gerar página interativa a partir do Zotero (.bib)
+        run: python scripts/generate_lit_page.py
+
+      - name: Build do site MkDocs
+        run: mkdocs build --strict
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@v4

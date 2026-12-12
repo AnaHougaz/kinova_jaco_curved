@@ -19,8 +19,8 @@ min_z_clearance: 0.12
 max_views: 8
 min_coverage_ratio: 0.85
 travel_penalty: 12.0
-moveit_velocity_scale: 0.15
-moveit_accel_scale: 0.15
+moveit_velocity_scale: 0.10
+moveit_accel_scale: 0.10
 
 ocr_target_tokens: ["MICOFENOLATO", "MOFETILA"]
 ocr_min_similarity: 0.72

@@ -126,7 +126,7 @@ Salve as predições no diretório `assets/`.
 
 | Blister | Caixa | Frasco |
 |:---:|:---:|:---:|
-| ![Blister](assets/predicao_blister.png) | ![Caixa](assets/predicao_caixa.png) | ![Frasco](assets/predicao_frasco.png) |
+| ![Blister](data/images/train/blisterdefeito_png.rf.1kgx5At1Fpi1OrdbCZMz.png) | ![Caixa](data/images/train/Captura de tela 2025-05-18 190314_png.rf.bH6x78mDItbGcT5IG0Mp.png) | ![Frasco](data/images/train/WIN_20250623_15_31_46_Pro_jpg.rf.GoXO1OeXfvtKMsqA11Xw.jpg) |
 
 ---
 
