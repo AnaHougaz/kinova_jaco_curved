@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 import albumentations as A
 import numpy as np
@@ -8,6 +8,8 @@ import torch
 from PIL import Image
 from torch.utils.data import Dataset
 from torchvision.transforms import functional as F
+
+from occlusion import apply_random_occlusion_aug
 
 
 def build_transforms(is_train: bool) -> A.Compose:
@@ -41,7 +43,7 @@ def build_transforms(is_train: bool) -> A.Compose:
 
 
 class CocoMedicationDataset(Dataset):
-    """Dataset PyTorch para COCO (Roboflow) com Albumentations."""
+    """Dataset PyTorch para COCO com Albumentations e oclusão parcial opcional no treino."""
 
     def __init__(
         self,
@@ -49,11 +51,20 @@ class CocoMedicationDataset(Dataset):
         ann_file: Path,
         valid_category_ids: Tuple[int, ...] = (1, 2, 3),
         is_train: bool = False,
+        use_occlusion_aug: bool = False,
+        occ_prob: float = 0.35,
+        occ_ratio_range: Tuple[float, float] = (0.10, 0.35),
+        occ_modes: Sequence[str] = ("patch", "noise"),
         **kwargs,
     ) -> None:
         self.img_dir = Path(img_dir)
         self.ann_file = Path(ann_file)
         self.valid_category_ids = set(valid_category_ids)
+        self.is_train = is_train
+        self.use_occlusion_aug = bool(use_occlusion_aug and is_train)
+        self.occ_prob = float(occ_prob)
+        self.occ_ratio_range = occ_ratio_range
+        self.occ_modes = tuple(occ_modes)
         self.transforms = build_transforms(is_train)
 
         if not self.ann_file.exists():
@@ -108,6 +119,16 @@ class CocoMedicationDataset(Dataset):
         image_aug = transformed["image"]
         boxes_aug = transformed["bboxes"]
         labels_aug = transformed["class_labels"]
+
+        # Oclusão parcial sintética guiada pela bbox (somente se ativada no treino)
+        if self.use_occlusion_aug and boxes_aug:
+            image_aug, _ = apply_random_occlusion_aug(
+                image_aug,
+                boxes_aug,
+                prob=self.occ_prob,
+                ratio_range=self.occ_ratio_range,
+                modes=self.occ_modes,
+            )
 
         if boxes_aug:
             boxes_t = torch.tensor(boxes_aug, dtype=torch.float32)

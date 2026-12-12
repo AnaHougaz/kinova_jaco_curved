@@ -74,3 +74,17 @@ HFLIP_PROB = 0.5
 COLOR_JITTER_PROB = 0.4
 SCORE_THRESHOLD = 0.5
 EVAL_MAP_EVERY = 1        # Calcula mAP no conjunto val a cada N épocas
+# =========================================================
+# Experimentos de Oclusão Parcial (Train / Val / Test)
+# =========================================================
+OCCLUSION_DATASETS_ROOT = BASE_DIR / "data" / "occlusion_datasets"
+OCCLUSION_MODES = ("patch", "noise", "mean", "black")
+OCCLUSION_RATIOS = (0.0, 0.15, 0.30, 0.50, 0.70)   # 0% a 70%
+OCCLUSION_SIDE = "random"                          # "random", "left", "right", "top", "bottom"
+
+# Para misturar os tipos escolhidos depois de analisar o CSV:
+MIXED_OCCLUSION_MODES = ("patch", "noise")
+
+# Configurações rápidas para treino de comparação por oclusão (VRAM 3.68 GiB)
+OCC_TRAIN_EPOCHS = 15
+OCC_CSV_PATH = OUTPUT_DIR / "occlusion_experiments.csv"
