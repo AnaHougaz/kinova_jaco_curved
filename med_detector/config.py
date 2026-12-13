@@ -110,3 +110,48 @@ AUG_OCC_MODE = "patch"
 AUG_OCC_RATIO = 0.30
 AUG_OCC_SIDE = "random"
 AUG_APPLY_SPLITS = ("train",)
+# ==============================================================================
+# 8. NOMEAÇÃO DE EXPERIMENTOS E CHECKPOINTS (.pth)
+# ==============================================================================
+# Opcional: defina manualmente (ex.: "base_alb" ou "patch_30pct") ou deixe None
+# para inferir automaticamente a partir de DATA_ROOT.
+EXPERIMENT_TAG: str | None = None
+
+
+def infer_experiment_tag(data_root: Path = DATA_ROOT) -> str:
+    """Infere um rótulo legível (ex.: base_alb, patch_30pct, noise_15pct) a partir de DATA_ROOT."""
+    if EXPERIMENT_TAG:
+        return EXPERIMENT_TAG.strip()
+
+    root = Path(data_root).resolve()
+    parts = [p.lower() for p in root.parts]
+
+    # Ex.: .../data/patch/30pct -> patch_30pct
+    for mode in ("patch", "noise", "mean", "black"):
+        if mode in parts:
+            idx = parts.index(mode)
+            pct_part = parts[idx + 1] if idx + 1 < len(parts) else ""
+            if pct_part.endswith("pct"):
+                return f"{mode}_{pct_part}"
+            return mode
+
+    if "base_alb" in parts:
+        return "base_alb"
+
+    if root.name in ("train", "val", "test") and root.parent.name:
+        return root.parent.name
+    return root.name or "default"
+
+
+def get_checkpoint_paths(tag: str | None = None, data_root: Path = DATA_ROOT) -> dict:
+    """Retorna caminhos exclusivos de pesos e histórico para o experimento."""
+    exp_tag = tag or infer_experiment_tag(data_root)
+    ckpt_dir = OUTPUT_DIR / "checkpoints" / exp_tag
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    return {
+        "tag": exp_tag,
+        "ckpt_dir": ckpt_dir,
+        "best_weights": ckpt_dir / f"best_{exp_tag}.pth",
+        "last_weights": ckpt_dir / f"last_{exp_tag}.pth",
+        "history_json": ckpt_dir / f"history_{exp_tag}.json",
+    }

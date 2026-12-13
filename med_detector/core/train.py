@@ -61,7 +61,6 @@ def train_one_epoch(model, loader, optimizer, scaler, device, use_amp: bool) -> 
 
 @torch.no_grad()
 def evaluate_loss(model, loader, device, use_amp: bool) -> float:
-    # Mantém model.train() apenas para obter loss_dict sem atualizar pesos
     model.train()
     running_loss = 0.0
     steps = 0
@@ -113,7 +112,36 @@ def main() -> None:
         cfg.DEVICE if (cfg.DEVICE == "cuda" and torch.cuda.is_available()) else "cpu"
     )
     use_amp = bool(cfg.USE_AMP and device.type == "cuda")
-    print(f"Dispositivo: {device} | Modelo: {cfg.MODEL_NAME} | AMP: {use_amp}")
+
+    ckpt_info = cfg.get_checkpoint_paths(data_root=cfg.DATA_ROOT)
+    exp_tag = ckpt_info["tag"]
+    best_path = ckpt_info["best_weights"]
+    last_path = ckpt_info["last_weights"]
+    history_path = ckpt_info["history_json"]
+
+    dataset_meta = {
+        "experiment_tag": exp_tag,
+        "data_root": str(cfg.DATA_ROOT),
+        "train_img_dir": str(cfg.TRAIN_IMG_DIR),
+        "val_img_dir": str(cfg.VAL_IMG_DIR),
+        "test_img_dir": str(cfg.TEST_IMG_DIR),
+        "train_ann_file": str(cfg.TRAIN_ANN_FILE),
+        "val_ann_file": str(cfg.VAL_ANN_FILE),
+        "test_ann_file": str(cfg.TEST_ANN_FILE),
+    }
+
+    print("=" * 72)
+    print(f"RUN / EXPERIMENTO : {exp_tag}")
+    print(f"DATASET ROOT      : {cfg.DATA_ROOT}")
+    print(f"  - TRAIN         : {cfg.TRAIN_IMG_DIR}")
+    print(f"  - VAL           : {cfg.VAL_IMG_DIR}")
+    print(f"  - TEST          : {cfg.TEST_IMG_DIR}")
+    print(f"CHECKPOINTS CRIADOS NESTE RUN:")
+    print(f"  - BEST (.pth)   : {best_path}")
+    print(f"  - LAST (.pth)   : {last_path}")
+    print(f"  - HISTORY (.json): {history_path}")
+    print(f"MODELO / DEVICE   : {cfg.MODEL_NAME} | {device} | AMP={use_amp}")
+    print("=" * 72)
 
     valid_ids = tuple(k for k in cfg.CLASS_NAMES.keys() if k > 0)
 
@@ -132,7 +160,7 @@ def main() -> None:
         is_train=False,
     )
 
-    print(f"Imagens -> Treino: {len(train_ds)} | Validação: {len(val_ds)}")
+    print(f"Imagens carregadas -> Treino: {len(train_ds)} | Validação: {len(val_ds)}\n")
 
     train_loader = DataLoader(
         train_ds,
@@ -217,6 +245,8 @@ def main() -> None:
 
         checkpoint = {
             "epoch": epoch,
+            "experiment_tag": exp_tag,
+            "dataset": dataset_meta,
             "model_name": cfg.MODEL_NAME,
             "image_size": cfg.IMAGE_SIZE,
             "class_names": cfg.CLASS_NAMES,
@@ -226,7 +256,7 @@ def main() -> None:
             "map_metrics": map_metrics,
         }
 
-        torch.save(checkpoint, cfg.OUTPUT_DIR / "last_model.pth")
+        torch.save(checkpoint, last_path)
 
         is_best = False
         if map_metrics is not None:
@@ -238,16 +268,24 @@ def main() -> None:
             is_best = True
 
         if is_best:
-            torch.save(checkpoint, cfg.OUTPUT_DIR / "best_model.pth")
-            print(f"  -> Novo melhor modelo salvo em {cfg.OUTPUT_DIR / 'best_model.pth'}")
+            torch.save(checkpoint, best_path)
+            print(f"  -> Novo melhor modelo salvo em {best_path}")
 
-        with open(cfg.OUTPUT_DIR / "history.json", "w", encoding="utf-8") as f:
-            json.dump(history, f, indent=2)
+        with open(history_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {"experiment_tag": exp_tag, "dataset": dataset_meta, "history": history},
+                f,
+                indent=2,
+            )
 
     # Avaliação final no conjunto de teste (se existir)
     if cfg.TEST_ANN_FILE.exists() and HAS_TORCHMETRICS:
-        print("\nAvaliando melhor checkpoint no conjunto de TESTE...")
-        best_ckpt = torch.load(cfg.OUTPUT_DIR / "best_model.pth", map_location=device)
+        print("\n" + "=" * 72)
+        print(f"AVALIAÇÃO NO TESTE | Experimento: {exp_tag}")
+        print(f"Checkpoint carregado : {best_path}")
+        print(f"Dataset de teste     : {cfg.TEST_IMG_DIR}")
+        print("=" * 72)
+        best_ckpt = torch.load(best_path, map_location=device)
         model.load_state_dict(best_ckpt["model_state_dict"])
         test_ds = CocoMedicationDataset(
             img_dir=cfg.TEST_IMG_DIR,
