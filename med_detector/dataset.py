@@ -9,7 +9,7 @@ from PIL import Image
 from torch.utils.data import Dataset
 from torchvision.transforms import functional as F
 
-from occlusion import apply_random_occlusion_aug
+from occlusion_exp.occlusion import apply_random_occlusion_aug
 
 
 def build_transforms(is_train: bool) -> A.Compose:

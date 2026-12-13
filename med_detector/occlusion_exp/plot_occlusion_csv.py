@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt

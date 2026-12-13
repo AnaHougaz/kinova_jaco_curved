@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import argparse
 import csv
 import gc

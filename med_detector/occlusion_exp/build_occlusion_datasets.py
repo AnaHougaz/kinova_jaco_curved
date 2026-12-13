@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import argparse
 import json
 import random
@@ -9,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 import config as cfg
-from occlusion import occlude_bbox
+from occlusion_exp.occlusion import occlude_bbox
 
 SPLITS = ("train", "val", "test")
 VALID_CLASSES = (1, 2, 3)

@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import argparse
 import json
 import random
@@ -16,7 +17,7 @@ from torchvision.transforms import functional as F
 
 import config as cfg
 from model import build_model
-from occlusion import VALID_MODES, VALID_SIDES, occlude_bbox
+from occlusion_exp.occlusion import VALID_MODES, VALID_SIDES, occlude_bbox
 
 ASSETS_DIR = cfg.BASE_DIR / "assets"
 ASSETS_DIR.mkdir(parents=True, exist_ok=True)
