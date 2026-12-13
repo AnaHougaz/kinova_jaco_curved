@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import argparse
 import json
 import random
@@ -12,8 +13,8 @@ import numpy as np
 from PIL import Image
 
 import config as cfg
-from dataset import CocoMedicationDataset
-from occlusion import VALID_MODES, VALID_SIDES, occlude_bbox
+from core.dataset import CocoMedicationDataset
+from occlusion_exp.occlusion import VALID_MODES, VALID_SIDES, occlude_bbox
 
 OUT_DIR = cfg.BASE_DIR / "assets" / "vis_occlusion"
 OUT_DIR.mkdir(parents=True, exist_ok=True)

@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import argparse
 import csv
 import gc
@@ -10,9 +11,9 @@ from torch.utils.data import DataLoader
 from torchmetrics.detection.mean_ap import MeanAveragePrecision
 
 import config as cfg
-from dataset import CocoMedicationDataset, collate_fn
-from model import build_model
-from train import set_seed, train_one_epoch
+from core.dataset import CocoMedicationDataset, collate_fn
+from core.model import build_model
+from core.train import set_seed, train_one_epoch
 
 
 def make_grad_scaler(use_amp: bool):

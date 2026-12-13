@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import json
 import random
 from typing import Dict, Optional
@@ -8,8 +9,8 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 import config as cfg
-from dataset import CocoMedicationDataset, collate_fn
-from model import build_model
+from core.dataset import CocoMedicationDataset, collate_fn
+from core.model import build_model
 
 try:
     from torchmetrics.detection.mean_ap import MeanAveragePrecision

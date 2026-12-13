@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import gc
 import json
 import time
@@ -15,9 +16,9 @@ import torch
 from torch.utils.data import DataLoader
 
 import config as cfg
-from dataset import CocoMedicationDataset, collate_fn
-from model import build_model
-from train import evaluate_map, set_seed, train_one_epoch
+from core.dataset import CocoMedicationDataset, collate_fn
+from core.model import build_model
+from core.train import evaluate_map, set_seed, train_one_epoch
 
 N_TRIALS = 10
 TRIAL_EPOCHS = 10

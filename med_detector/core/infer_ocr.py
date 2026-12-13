@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import argparse
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -10,7 +11,7 @@ from PIL import Image
 from torchvision.transforms import functional as F
 
 import config as cfg
-from model import build_model
+from core.model import build_model
 
 try:
     from rapidfuzz import fuzz, process as rf_process

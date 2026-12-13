@@ -1,33 +1,26 @@
-import argparse
+import _path  # noqa: F401
 import json
 import random
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import Dict, List
 
 import numpy as np
 from PIL import Image
 
 import config as cfg
-from occlusion import occlude_bbox
+from occlusion_exp.occlusion import occlude_bbox
 
 SPLITS = ("train", "val", "test")
-VALID_CLASSES = (1, 2, 3)
+VALID_CLASSES = tuple(k for k in cfg.CLASS_NAMES.keys() if k > 0)
 
 
-def build_split(
-    src_split_dir: Path,
-    dst_split_dir: Path,
-    occ_ratio: float,
-    modes: Sequence[str],
-    side: str,
-    seed: int,
-) -> int:
-    ann_src = src_split_dir / "_annotations.coco.json"
+def generate_split(src_dir: Path, dst_dir: Path, mode: str, ratio: float, seed: int) -> int:
+    ann_src = src_dir / "_annotations.coco.json"
     if not ann_src.exists():
         raise FileNotFoundError(f"Anotação não encontrada: {ann_src}")
 
-    dst_split_dir.mkdir(parents=True, exist_ok=True)
+    dst_dir.mkdir(parents=True, exist_ok=True)
     with open(ann_src, "r", encoding="utf-8") as f:
         coco = json.load(f)
 
@@ -36,84 +29,61 @@ def build_split(
         if int(ann["category_id"]) in VALID_CLASSES:
             anns_by_img[int(ann["image_id"])].append(ann)
 
+    rng = random.Random(seed)
+    count = 0
+
     for img_info in coco.get("images", []):
         img_id = int(img_info["id"])
         file_name = img_info["file_name"]
-        src_img_path = src_split_dir / file_name
-        dst_img_path = dst_split_dir / file_name
+        img_np = np.array(Image.open(src_dir / file_name).convert("RGB"))
+        h, w = img_np.shape[:2]
 
-        img_np = np.array(Image.open(src_img_path).convert("RGB"))
-        rng = random.Random(seed + img_id * 31)
-
-        if occ_ratio > 0.0:
+        if ratio > 0.0:
             for ann in anns_by_img.get(img_id, []):
-                x, y, w, h = ann["bbox"]
-                if w <= 1 or h <= 1:
-                    continue
-                chosen_mode = rng.choice(list(modes))
-                img_np, _ = occlude_bbox(
-                    img_np,
-                    (x, y, x + w, y + h),
-                    occ_ratio=occ_ratio,
-                    mode=chosen_mode,
-                    side=side,
-                    rng=rng,
-                )
+                x, y, bw, bh = ann["bbox"]
+                x1, y1 = max(0.0, float(x)), max(0.0, float(y))
+                x2, y2 = min(float(w), float(x + bw)), min(float(h), float(y + bh))
+                if (x2 - x1) > 1.0 and (y2 - y1) > 1.0:
+                    img_np, _ = occlude_bbox(
+                        img_np,
+                        [x1, y1, x2, y2],
+                        occ_ratio=ratio,
+                        mode=mode,
+                        side=cfg.OCC_SIDE,
+                        rng=rng,
+                    )
 
-        Image.fromarray(img_np).save(dst_img_path)
+        Image.fromarray(img_np).save(dst_dir / file_name)
+        count += 1
 
-    with open(dst_split_dir / "_annotations.coco.json", "w", encoding="utf-8") as f:
+    with open(dst_dir / "_annotations.coco.json", "w", encoding="utf-8") as f:
         json.dump(coco, f, indent=2, ensure_ascii=False)
 
-    return len(coco.get("images", []))
+    return count
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Constrói datasets COCO separados por tipo e nível de oclusão (train/val/test)."
-    )
-    parser.add_argument(
-        "--modes",
-        nargs="+",
-        default=list(cfg.OCCLUSION_MODES),
-        help="Tipos de oclusão individuais a gerar (padrão: patch noise mean black).",
-    )
-    parser.add_argument(
-        "--ratios",
-        type=float,
-        nargs="+",
-        default=list(cfg.OCCLUSION_RATIOS),
-        help="Porcentagens de oclusão de 0.0 a 0.9 (padrão vem de config.py).",
-    )
-    parser.add_argument(
-        "--mixed",
-        action="store_true",
-        help="Gera dataset misturado usando cfg.MIXED_OCCLUSION_MODES em vez dos 4 separados.",
-    )
-    args = parser.parse_args()
+    if not cfg.BASE_ALB_DIR.exists():
+        raise FileNotFoundError(
+            f"{cfg.BASE_ALB_DIR} não existe. Rode primeiro: python3 core/build_base_alb_dataset.py"
+        )
 
-    out_root = cfg.OCCLUSION_DATASETS_ROOT
-    out_root.mkdir(parents=True, exist_ok=True)
-
-    targets = [("mixed", tuple(cfg.MIXED_OCCLUSION_MODES))] if args.mixed else [(m, (m,)) for m in args.modes]
-
-    for folder_name, active_modes in targets:
-        for ratio in args.ratios:
-            pct = int(round(ratio * 100))
-            ds_dir = out_root / folder_name / f"occ_{pct:02d}"
+    for m_idx, mode in enumerate(cfg.OCC_MODES):
+        for r_idx, ratio in enumerate(cfg.OCC_RATIOS):
+            pct_folder = f"{int(round(ratio * 100))}pct"
+            out_base = cfg.OCC_OUT_ROOT / mode / pct_folder
             counts = {}
             for s_idx, split in enumerate(SPLITS):
-                n = build_split(
-                    src_split_dir=cfg.DATA_ROOT / split,
-                    dst_split_dir=ds_dir / split,
-                    occ_ratio=ratio,
-                    modes=active_modes,
-                    side=cfg.OCCLUSION_SIDE,
-                    seed=cfg.SEED + s_idx * 1000,
+                seed = cfg.SEED + m_idx * 10000 + r_idx * 100 + s_idx
+                counts[split] = generate_split(
+                    src_dir=cfg.BASE_ALB_DIR / split,
+                    dst_dir=out_base / split,
+                    mode=mode,
+                    ratio=ratio,
+                    seed=seed,
                 )
-                counts[split] = n
             print(
-                f"[OK] {folder_name:<6} | occ={pct:02d}% -> {ds_dir} "
+                f"[{mode:<5} | {pct_folder:<5}] -> {out_base} "
                 f"(train={counts['train']}, val={counts['val']}, test={counts['test']})"
             )
 

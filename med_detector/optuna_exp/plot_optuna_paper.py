@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import argparse
 import math
 from pathlib import Path

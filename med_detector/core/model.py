@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 from typing import Tuple
 
 import torchvision

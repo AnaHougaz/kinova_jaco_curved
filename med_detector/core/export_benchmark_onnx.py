@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import json
 import time
 from pathlib import Path
@@ -8,7 +9,7 @@ import torch
 from onnxruntime.quantization import QuantType, quantize_dynamic
 
 import config as cfg
-from model import build_model
+from core.model import build_model
 
 
 def benchmark_fn(fn, warmup: int = 5, runs: int = 25):

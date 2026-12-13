@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 import random
 from typing import List, Optional, Sequence, Tuple
 

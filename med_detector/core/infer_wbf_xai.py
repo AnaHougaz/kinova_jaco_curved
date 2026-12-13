@@ -1,3 +1,4 @@
+import _path  # noqa: F401
 from pathlib import Path
 from typing import List, Tuple
 
@@ -9,7 +10,7 @@ from PIL import Image
 from torchvision.transforms import functional as F
 
 import config as cfg
-from model import build_model
+from core.model import build_model
 
 ASSETS_DIR = cfg.BASE_DIR / "assets"
 ASSETS_DIR.mkdir(parents=True, exist_ok=True)
