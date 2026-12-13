@@ -172,3 +172,95 @@ NBV_WEIGHTS = {
 NBV_STANDOFF_RADIUS_M = 0.35      # Distância da câmera até o centroide 3D (metros)
 NBV_MIN_DEPTH_M = 0.10
 NBV_MAX_DEPTH_M = 1.50
+
+# ==============================================================================
+# 9. CALIBRAÇÃO HAND-EYE (CÂMERA -> BASE_LINK KINOVA JACO)
+# ==============================================================================
+# Se existir um arquivo .npy ou .json com matriz 4x4, ele tem prioridade
+HAND_EYE_CALIB_PATH = BASE_DIR / "outputs" / "nbv" / "T_base_cam.npy"
+
+# Matriz extrínseca padrão 4x4 (T_base_cam: frame óptico da câmera -> base_link)
+# Substitua pelos valores da calibração Hand-Eye do seu setup Kinova Jaco
+HAND_EYE_T_BASE_CAM = [
+    [0.0, -1.0,  0.0, 0.42],
+    [-1.0, 0.0,  0.0, 0.00],
+    [0.0,  0.0, -1.0, 0.55],
+    [0.0,  0.0,  0.0, 1.00],
+]
+
+# Limites físicos de segurança no frame base_link do Kinova Jaco (metros)
+NBV_WORKSPACE_BOUNDS_BASE = {
+    "z_min": 0.04,       # Altura mínima acima do tampo da mesa
+    "z_max": 0.85,       # Altura máxima de trabalho
+    "r_xy_min": 0.18,    # Raio mínimo (evita colisão com a própria base)
+    "r_xy_max": 0.72,    # Alcance máximo radial do braço Jaco
+}
+
+# ==============================================================================
+# 9. CALIBRAÇÃO HAND-EYE (CÂMERA -> BASE_LINK KINOVA JACO)
+# ==============================================================================
+# Se existir um arquivo .npy ou .json com matriz 4x4, ele tem prioridade
+HAND_EYE_CALIB_PATH = BASE_DIR / "outputs" / "nbv" / "T_base_cam.npy"
+
+# Matriz extrínseca padrão 4x4 (T_base_cam: frame óptico da câmera -> base_link)
+# Substitua pelos valores da calibração Hand-Eye do seu setup Kinova Jaco
+HAND_EYE_T_BASE_CAM = [
+    [0.0, -1.0,  0.0, 0.42],
+    [-1.0, 0.0,  0.0, 0.00],
+    [0.0,  0.0, -1.0, 0.55],
+    [0.0,  0.0,  0.0, 1.00],
+]
+
+# Limites físicos de segurança no frame base_link do Kinova Jaco (metros)
+NBV_WORKSPACE_BOUNDS_BASE = {
+    "z_min": 0.04,       # Altura mínima acima do tampo da mesa
+    "z_max": 0.85,       # Altura máxima de trabalho
+    "r_xy_min": 0.18,    # Raio mínimo (evita colisão com a própria base)
+    "r_xy_max": 0.72,    # Alcance máximo radial do braço Jaco
+}
+
+# ==============================================================================
+# 9. CALIBRAÇÃO HAND-EYE (CÂMERA -> BASE_LINK KINOVA JACO)
+# ==============================================================================
+# Se existir um arquivo .npy ou .json com matriz 4x4, ele tem prioridade
+HAND_EYE_CALIB_PATH = BASE_DIR / "outputs" / "nbv" / "T_base_cam.npy"
+
+# Matriz extrínseca padrão 4x4 (T_base_cam: frame óptico da câmera -> base_link)
+# Substitua pelos valores da calibração Hand-Eye do seu setup Kinova Jaco
+HAND_EYE_T_BASE_CAM = [
+    [0.0, -1.0,  0.0, 0.42],
+    [-1.0, 0.0,  0.0, 0.00],
+    [0.0,  0.0, -1.0, 0.55],
+    [0.0,  0.0,  0.0, 1.00],
+]
+
+# Limites físicos de segurança no frame base_link do Kinova Jaco (metros)
+NBV_WORKSPACE_BOUNDS_BASE = {
+    "z_min": 0.04,       # Altura mínima acima do tampo da mesa
+    "z_max": 0.85,       # Altura máxima de trabalho
+    "r_xy_min": 0.18,    # Raio mínimo (evita colisão com a própria base)
+    "r_xy_max": 0.72,    # Alcance máximo radial do braço Jaco
+}
+
+# ==============================================================================
+# 9. CALIBRAÇÃO HAND-EYE (CÂMERA -> BASE_LINK KINOVA JACO)
+# ==============================================================================
+# Se existir um arquivo .npy ou .json com matriz 4x4, ele tem prioridade
+HAND_EYE_CALIB_PATH = BASE_DIR / "outputs" / "nbv" / "T_base_cam.npy"
+
+# Matriz extrínseca padrão 4x4 (T_base_cam: frame óptico da câmera -> base_link)
+# Substitua pelos valores da calibração Hand-Eye do seu setup Kinova Jaco
+HAND_EYE_T_BASE_CAM = [
+    [0.0, -1.0,  0.0, 0.42],
+    [-1.0, 0.0,  0.0, 0.00],
+    [0.0,  0.0, -1.0, 0.55],
+    [0.0,  0.0,  0.0, 1.00],
+]
+
+# Limites físicos de segurança no frame base_link do Kinova Jaco (metros)
+NBV_WORKSPACE_BOUNDS_BASE = {
+    "z_min": 0.04,       # Altura mínima acima do tampo da mesa
+    "z_max": 0.85,       # Altura máxima de trabalho
+    "r_xy_min": 0.18,    # Raio mínimo (evita colisão com a própria base)
+    "r_xy_max": 0.72,    # Alcance máximo radial do braço Jaco
+}

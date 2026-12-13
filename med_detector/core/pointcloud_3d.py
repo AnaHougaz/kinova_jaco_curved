@@ -1,30 +1,112 @@
 import _path  # noqa: F401
+import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 
 import config as cfg
 
 
+def load_hand_eye_matrix(calib_path: Optional[Path] = None) -> np.ndarray:
+    """Carrega a matriz homogênea 4x4 T_base_cam (.npy, .json ou config.py)."""
+    path = Path(calib_path) if calib_path else Path(cfg.HAND_EYE_CALIB_PATH)
+    if path.exists():
+        if path.suffix.lower() == ".npy":
+            mat = np.load(path).astype(np.float32)
+        elif path.suffix.lower() == ".json":
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            raw = data["T_base_cam"] if isinstance(data, dict) else data
+            mat = np.asarray(raw, dtype=np.float32)
+        else:
+            raise ValueError(f"Formato de calibração não suportado: {path}")
+    else:
+        mat = np.asarray(cfg.HAND_EYE_T_BASE_CAM, dtype=np.float32)
+
+    if mat.shape != (4, 4):
+        raise ValueError(f"Matriz Hand-Eye deve ter shape (4, 4), recebido {mat.shape}")
+    return mat
+
+
+def transform_points(points: np.ndarray, T: np.ndarray) -> np.ndarray:
+    """Aplica transformação homogênea 4x4 a um array (N, 3) ou (3,)."""
+    pts = np.asarray(points, dtype=np.float32)
+    single = pts.ndim == 1
+    if single:
+        pts = pts[None, :]
+    hom = np.concatenate([pts, np.ones((len(pts), 1), dtype=np.float32)], axis=1)
+    out = (T @ hom.T).T[:, :3]
+    return out[0] if single else out
+
+
+def transform_direction(vec: np.ndarray, T: np.ndarray) -> np.ndarray:
+    """Rotaciona um vetor direcional (ex.: normal) sem aplicar translação."""
+    v = T[:3, :3] @ np.asarray(vec, dtype=np.float32)
+    return v / (np.linalg.norm(v) + 1e-8)
+
+
+def rotation_matrix_to_quaternion_xyzw(R: np.ndarray) -> List[float]:
+    """Converte matriz de rotação 3x3 em quaternion [qx, qy, qz, qw] (padrão ROS)."""
+    m00, m01, m02 = float(R[0, 0]), float(R[0, 1]), float(R[0, 2])
+    m10, m11, m12 = float(R[1, 0]), float(R[1, 1]), float(R[1, 2])
+    m20, m21, m22 = float(R[2, 0]), float(R[2, 1]), float(R[2, 2])
+    tr = m00 + m11 + m22
+
+    if tr > 0.0:
+        s = np.sqrt(tr + 1.0) * 2.0
+        qw = 0.25 * s
+        qx = (m21 - m12) / s
+        qy = (m02 - m20) / s
+        qz = (m10 - m01) / s
+    elif (m00 > m11) and (m00 > m22):
+        s = np.sqrt(1.0 + m00 - m11 - m22) * 2.0
+        qw = (m21 - m12) / s
+        qx = 0.25 * s
+        qy = (m01 + m10) / s
+        qz = (m02 + m20) / s
+    elif m11 > m22:
+        s = np.sqrt(1.0 + m11 - m00 - m22) * 2.0
+        qw = (m02 - m20) / s
+        qx = (m01 + m10) / s
+        qy = 0.25 * s
+        qz = (m12 + m21) / s
+    else:
+        s = np.sqrt(1.0 + m22 - m00 - m11) * 2.0
+        qw = (m10 - m01) / s
+        qx = (m02 + m20) / s
+        qy = (m12 + m21) / s
+        qz = 0.25 * s
+
+    q = np.array([qx, qy, qz, qw], dtype=np.float64)
+    q /= np.linalg.norm(q) + 1e-12
+    return [round(float(v), 6) for v in q]
+
+
 @dataclass
 class TargetPointCloud3D:
-    points: np.ndarray              # (N, 3) em metros no frame da câmera
+    points: np.ndarray              # (N, 3) em metros no frame óptico da câmera
+    points_base: np.ndarray         # (N, 3) em metros no frame base_link do Jaco
     colors: np.ndarray              # (N, 3) uint8 RGB
-    centroid: np.ndarray            # (3,) centroide 3D (X, Y, Z) em metros
-    normal: np.ndarray              # (3,) vetor normal unitário apontando para a câmera
+    centroid: np.ndarray            # (3,) centroide 3D no frame da câmera
+    centroid_base: np.ndarray       # (3,) centroide 3D no frame base_link
+    normal: np.ndarray              # (3,) vetor normal unitário no frame da câmera
+    normal_base: np.ndarray         # (3,) vetor normal unitário no frame base_link
+    T_base_cam: np.ndarray          # (4, 4) matriz Hand-Eye aplicada
     viewing_angle_deg: float        # Ângulo entre raio da câmera e normal da superfície
     valid_pixel_ratio: float        # Fração de pixels válidos na ROI após filtro de fundo
 
-    def save_ply(self, filepath: Path) -> Path:
-        """Salva a nuvem de pontos colorida em formato PLY ASCII."""
+    def save_ply(self, filepath: Path, frame: str = "base") -> Path:
+        """Salva a nuvem de pontos colorida em PLY ASCII ('base' ou 'camera')."""
         filepath = Path(filepath)
         filepath.parent.mkdir(parents=True, exist_ok=True)
-        n_pts = len(self.points)
+        pts = self.points_base if frame == "base" else self.points
+        n_pts = len(pts)
         header = (
             "ply\n"
             "format ascii 1.0\n"
+            f"comment frame={frame}\n"
             f"element vertex {n_pts}\n"
             "property float x\n"
             "property float y\n"
@@ -36,7 +118,7 @@ class TargetPointCloud3D:
         )
         with open(filepath, "w", encoding="utf-8") as f:
             f.write(header)
-            for pt, col in zip(self.points, self.colors):
+            for pt, col in zip(pts, self.colors):
                 f.write(
                     f"{pt[0]:.6f} {pt[1]:.6f} {pt[2]:.6f} "
                     f"{int(col[0])} {int(col[1])} {int(col[2])}\n"
@@ -49,21 +131,24 @@ def extract_roi_pointcloud(
     depth: np.ndarray,
     bbox_xyxy: Sequence[float],
     intrinsics: Optional[Dict[str, float]] = None,
+    T_base_cam: Optional[np.ndarray] = None,
     depth_band_m: float = 0.08,
     min_depth_m: float = cfg.NBV_MIN_DEPTH_M,
     max_depth_m: float = cfg.NBV_MAX_DEPTH_M,
 ) -> TargetPointCloud3D:
     """
-    Constrói a nuvem de pontos 3D da embalagem recortada pela bbox 2D.
-    Aceita depth em metros (float) ou milímetros (uint16 > 10).
+    Constrói a nuvem de pontos 3D da embalagem recortada pela bbox 2D
+    e projeta para o frame base_link do Kinova Jaco via T_base_cam.
     """
     intr = intrinsics or cfg.CAMERA_INTRINSICS
     fx, fy, cx, cy = intr["fx"], intr["fy"], intr["cx"], intr["cy"]
+    T_bc = T_base_cam if T_base_cam is not None else load_hand_eye_matrix()
 
     h, w = depth.shape[:2]
     depth_m = depth.astype(np.float32)
-    if np.nanmedian(depth_m[depth_m > 0]) > 10.0:
-        depth_m = depth_m / 1000.0  # Converte mm -> metros
+    pos_mask = depth_m > 0
+    if np.any(pos_mask) and np.nanmedian(depth_m[pos_mask]) > 10.0:
+        depth_m = depth_m / 1000.0
 
     x1 = max(0, int(np.floor(bbox_xyxy[0])))
     y1 = max(0, int(np.floor(bbox_xyxy[1])))
@@ -81,7 +166,6 @@ def extract_roi_pointcloud(
     if not np.any(valid_mask):
         raise RuntimeError("Nenhum pixel de profundidade válido dentro da ROI detectada.")
 
-    # Isola o objeto da bancada mantendo pontos próximos à profundidade mediana da ROI
     z_median = float(np.median(roi_depth[valid_mask]))
     fg_mask = valid_mask & (np.abs(roi_depth - z_median) <= depth_band_m)
     if np.sum(fg_mask) < 15:
@@ -94,39 +178,45 @@ def extract_roi_pointcloud(
 
     x = (u_abs - cx) * z / fx
     y = (v_abs - cy) * z / fy
-    points = np.stack([x, y, z], axis=-1)
+    points_cam = np.stack([x, y, z], axis=-1)
     colors = roi_rgb[v_idx, u_idx].astype(np.uint8)
 
-    centroid = np.mean(points, axis=0)
+    centroid_cam = np.mean(points_cam, axis=0)
 
-    # Estima normal da superfície via SVD (menor autovalor = direção normal)
-    if len(points) >= 10:
-        centered = points - centroid
+    if len(points_cam) >= 10:
+        centered = points_cam - centroid_cam
         _, _, vt = np.linalg.svd(centered, full_matrices=False)
-        normal = vt[-1]
-        # Garante que a normal aponta na direção da câmera (-Z no frame óptico)
-        if np.dot(normal, -centroid) < 0:
-            normal = -normal
-        normal = normal / (np.linalg.norm(normal) + 1e-8)
+        normal_cam = vt[-1]
+        if np.dot(normal_cam, -centroid_cam) < 0:
+            normal_cam = -normal_cam
+        normal_cam = normal_cam / (np.linalg.norm(normal_cam) + 1e-8)
     else:
-        normal = np.array([0.0, 0.0, -1.0], dtype=np.float32)
+        normal_cam = np.array([0.0, 0.0, -1.0], dtype=np.float32)
 
-    view_vec = -centroid / (np.linalg.norm(centroid) + 1e-8)
-    cos_angle = float(np.clip(np.dot(normal, view_vec), -1.0, 1.0))
+    view_vec = -centroid_cam / (np.linalg.norm(centroid_cam) + 1e-8)
+    cos_angle = float(np.clip(np.dot(normal_cam, view_vec), -1.0, 1.0))
     viewing_angle_deg = float(np.degrees(np.arccos(cos_angle)))
 
+    points_base = transform_points(points_cam, T_bc)
+    centroid_base = transform_points(centroid_cam, T_bc)
+    normal_base = transform_direction(normal_cam, T_bc)
+
     return TargetPointCloud3D(
-        points=points,
+        points=points_cam,
+        points_base=points_base,
         colors=colors,
-        centroid=centroid,
-        normal=normal,
+        centroid=centroid_cam,
+        centroid_base=centroid_base,
+        normal=normal_cam,
+        normal_base=normal_base,
+        T_base_cam=T_bc,
         viewing_angle_deg=viewing_angle_deg,
-        valid_pixel_ratio=float(len(points)) / max(total_pixels, 1),
+        valid_pixel_ratio=float(len(points_cam)) / max(total_pixels, 1),
     )
 
 
 def _look_at_pose(cam_pos: np.ndarray, target: np.ndarray) -> np.ndarray:
-    """Retorna matriz homogênea 4x4 da câmera olhando para o centroide 3D (+Z óptico)."""
+    """Retorna matriz homogênea 4x4 da câmera olhando para o alvo (+Z óptico)."""
     z_axis = target - cam_pos
     z_axis = z_axis / (np.linalg.norm(z_axis) + 1e-8)
 
@@ -146,14 +236,26 @@ def _look_at_pose(cam_pos: np.ndarray, target: np.ndarray) -> np.ndarray:
     return pose
 
 
+def _within_jaco_workspace(pos_base: np.ndarray) -> bool:
+    bounds = getattr(cfg, "NBV_WORKSPACE_BOUNDS_BASE", None)
+    if not bounds:
+        return True
+    r_xy = float(np.hypot(pos_base[0], pos_base[1]))
+    z = float(pos_base[2])
+    return (
+        bounds["z_min"] <= z <= bounds["z_max"]
+        and bounds["r_xy_min"] <= r_xy <= bounds["r_xy_max"]
+    )
+
+
 def generate_nbv_candidate_poses(
     target_pc: TargetPointCloud3D,
     radius_m: float = cfg.NBV_STANDOFF_RADIUS_M,
     visited_positions: Optional[Sequence[np.ndarray]] = None,
 ) -> List[Dict]:
     """
-    Gera poses candidatas ao redor do centroide 3D do medicamento (em uma semiesfera
-    frontal/lateral) e ranqueia pelo ganho de informação esperado.
+    Gera poses candidatas ao redor do centroide 3D, transforma para base_link do
+    Kinova Jaco e filtra poses fora do envelope alcançável.
     """
     visited = [np.asarray(p, dtype=np.float32) for p in (visited_positions or [])]
     azimuths_deg = (-45.0, -25.0, 0.0, 25.0, 45.0)
@@ -165,7 +267,6 @@ def generate_nbv_candidate_poses(
             az = np.radians(az_deg)
             el = np.radians(el_deg)
 
-            # Direção a partir do alvo em direção à câmera (hemisfério frontal -Z)
             dir_vec = np.array(
                 [
                     np.sin(az) * np.cos(el),
@@ -177,30 +278,33 @@ def generate_nbv_candidate_poses(
             dir_vec /= np.linalg.norm(dir_vec) + 1e-8
 
             cam_pos = target_pc.centroid + radius_m * dir_vec
-            # Evita posições abaixo do plano provável da mesa (Y muito positivo no frame óptico)
-            if cam_pos[1] > target_pc.centroid[1] + 0.12:
+            pose_cam_4x4 = _look_at_pose(cam_pos, target_pc.centroid)
+            pose_base_4x4 = target_pc.T_base_cam @ pose_cam_4x4
+            pos_base = pose_base_4x4[:3, 3]
+
+            if not _within_jaco_workspace(pos_base):
                 continue
 
-            # 1. Alinhamento com a normal estimada (melhor leitura OCR / menos reflexo oblíquo)
             normal_align = float(np.clip(np.dot(dir_vec, target_pc.normal), 0.0, 1.0))
 
-            # 2. Novidade espacial em relação às vistas já visitadas pelo braço
             if visited:
-                min_dist = min(float(np.linalg.norm(cam_pos - v)) for v in visited)
+                min_dist = min(float(np.linalg.norm(pos_base - v)) for v in visited)
                 novelty = float(np.clip(min_dist / (radius_m * 0.9), 0.0, 1.0))
             else:
-                # Na primeira movimentação, favorece deslocamento lateral/angular real
                 novelty = float(np.clip(abs(az_deg) / 45.0, 0.2, 1.0))
 
             info_gain = round(0.55 * normal_align + 0.45 * novelty, 4)
-            pose_4x4 = _look_at_pose(cam_pos, target_pc.centroid)
+            quat_base = rotation_matrix_to_quaternion_xyzw(pose_base_4x4[:3, :3])
 
             candidates.append(
                 {
                     "azimuth_deg": az_deg,
                     "elevation_deg": el_deg,
-                    "position_xyz": [round(float(v), 4) for v in cam_pos],
-                    "pose_matrix_4x4": np.round(pose_4x4, 4).tolist(),
+                    "position_cam_xyz": [round(float(v), 4) for v in cam_pos],
+                    "position_base_xyz": [round(float(v), 4) for v in pos_base],
+                    "quaternion_base_xyzw": quat_base,
+                    "pose_cam_4x4": np.round(pose_cam_4x4, 4).tolist(),
+                    "pose_base_4x4": np.round(pose_base_4x4, 4).tolist(),
                     "info_gain_score": info_gain,
                     "normal_alignment": round(normal_align, 4),
                     "novelty_score": round(novelty, 4),
