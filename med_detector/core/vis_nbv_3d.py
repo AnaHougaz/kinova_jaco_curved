@@ -7,6 +7,7 @@ from typing import Optional, Tuple
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
 import numpy as np
 
 import config as cfg
@@ -46,7 +47,12 @@ def plot_nbv_scene(
     decision = None
     if decision_json and decision_json.exists():
         with open(decision_json, "r", encoding="utf-8") as f:
-            decision = json.load(f)
+            raw_dec = json.load(f)
+        if isinstance(raw_dec, list):
+            valid = [d for d in raw_dec if d.get("target_centroid_base_3d")]
+            decision = valid[-1] if valid else (raw_dec[-1] if raw_dec else None)
+        else:
+            decision = raw_dec
 
     T_bc = load_hand_eye_matrix()
     cam_origin_base = T_bc[:3, 3]
