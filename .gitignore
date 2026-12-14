@@ -4,3 +4,4 @@ __pycache__/
 pycache/
 docs/.obsidian/workspace*.json
 docs/.obsidian/workspace*.json
+med_detector
