@@ -356,7 +356,12 @@ GRASP_TABLE_CLEARANCE = 0.010  # m: folga das pontas sobre a mesa
 # saturacao e o dedo 1 recua so ate equilibrar (e1 ~ 2*e23).
 FINGER_GRIP_DELTA = 0.12  # rad -> ~1.2 N.m por dedo
 FINGER_CLOSE_RAMP_S = 4.0  # fechamento lento: o primeiro dedo a tocar nao arremessa a caixa
-LIFT_MIN_RISE = 0.05  # m: a caixa real (Gazebo) precisa subir isso para contar como sucesso
+PLACE_XY_DEFAULT = (-0.40, 0.05)  # m (frame da base): lado livre da bancada, r~0.40 m
+PLACE_TABLE_CLEARANCE = 0.012  # m: caixa solta ~1 cm acima da mesa
+PLACE_MAX_ERR = 0.03  # m: erro maximo do centro da caixa no destino para contar como colocada
+LIFT_MIN_RISE = 0.05
+NBV_TARGET_MAX_SHIFT_XY = 0.05  # m: vista do NBV so atualiza o alvo se o centroide novo estiver perto
+NBV_TARGET_MAX_SHIFT_Z = 0.04  # m: a caixa real (Gazebo) precisa subir isso para contar como sucesso
 
 
 class GazeboNBVRunner(NBVMelhorias):
@@ -417,6 +422,10 @@ class GazeboNBVRunner(NBVMelhorias):
         self.dry_run = dry_run
         self.use_wbf = use_wbf
         self.grasp_only = grasp_only
+        self.do_place = True
+        self.place_xy = PLACE_XY_DEFAULT
+        self._ep: dict = {}
+        self._last_grasp = None
 
         self.latest_rgb: Optional[np.ndarray] = None
         self.latest_depth: Optional[np.ndarray] = None
@@ -2082,6 +2091,9 @@ class GazeboNBVRunner(NBVMelhorias):
             visited_cam_positions.append(T_base_cam[:3, 3].copy())
 
             step_idx = start_step_idx + view_iter
+            keys = ("estimated_box_size", "_pinch_axis_pca", "_pinch_axis_ratio", "_box_top_z_est",
+                    "estimated_label_normal")
+            saved_geom = {k: getattr(self, k, None) for k in keys}
             decision_nbv = self.observe_and_decide(step_idx=step_idx)
             episode_log.append(asdict(decision_nbv))
             latest_decision = decision_nbv
@@ -2092,11 +2104,25 @@ class GazeboNBVRunner(NBVMelhorias):
                 f"OCR_fundido={self.best_episode_drug} (conf={self.best_episode_ocr_conf:.2f})"
             )
 
-            if self.workspace.contains(decision_nbv.target_centroid_base_3d):
-                c_new = np.asarray(decision_nbv.target_centroid_base_3d, dtype=np.float32)
-                if np.linalg.norm(c_new[:2] - curr_target[:2]) < 0.12:
-                    curr_target = c_new
-                    self.sync_target_box_in_moveit(curr_target, self.estimated_box_size)
+            # Vistas oblíquas/distantes podem segmentar fundo junto com a caixa (no loop, uma
+            # vista do NBV moveu o alvo 12 cm e jogou a tampa para z<0). So aceita a geometria
+            # da vista nova se ela for consistente com a estimativa atual; senao, descarta.
+            c_new = np.asarray(decision_nbv.target_centroid_base_3d, dtype=np.float32)
+            consistent = (
+                self.workspace.contains(c_new)
+                and float(np.linalg.norm(c_new[:2] - curr_target[:2])) < NBV_TARGET_MAX_SHIFT_XY
+                and abs(float(c_new[2] - curr_target[2])) < NBV_TARGET_MAX_SHIFT_Z
+            )
+            if consistent:
+                curr_target = c_new
+                self.sync_target_box_in_moveit(curr_target, self.estimated_box_size)
+            else:
+                for k, v in saved_geom.items():
+                    setattr(self, k, v)
+                rospy.logwarn(
+                    f"[NBV] Geometria da vista #{view_iter + 1} inconsistente (centroide {np.round(c_new, 3)} vs "
+                    f"alvo {np.round(curr_target, 3)}); mantendo a estimativa anterior (so o OCR desta vista conta)."
+                )
 
             if self._is_ocr_confident(decision_nbv):
                 rospy.loginfo(
@@ -2751,9 +2777,12 @@ class GazeboNBVRunner(NBVMelhorias):
         truth = self._gazebo_box_truth_base()
         if truth is not None:
             c_true, _, ext_true, pinch_true = truth
+            self._ep["erro_percepcao_dxy_cm"] = round(float(np.hypot(cx - c_true[0], cy - c_true[1])) * 100, 2)
+            self._ep["erro_percepcao_dz_cm"] = round(float(cz - c_true[2]) * 100, 2)
             pinch_est = getattr(self, "_pinch_axis_pca", None)
             if pinch_true is not None and pinch_est is not None:
                 ang = np.degrees(np.arccos(min(1.0, abs(float(np.dot(pinch_true[:2], pinch_est[:2]))))))
+                self._ep["erro_eixo_pinca_graus"] = round(float(ang), 1)
                 rospy.loginfo(
                     f"[Gazebo Truth] eixo de pinca: estimado={np.round(pinch_est[:2], 2)} real={np.round(pinch_true[:2], 2)} "
                     f"-> erro={ang:.0f} graus (tolerancia da pega: 25)"
@@ -2848,6 +2877,7 @@ class GazeboNBVRunner(NBVMelhorias):
                         if truth1 is not None and truth2 is not None:
                             rise = float(truth2[0][2] - truth1[0][2])
                             rospy.loginfo(f"[Gazebo Truth] caixa real subiu {rise * 100:+.1f} cm com o lift")
+                            self._ep["caixa_subiu_cm"] = round(rise * 100, 1)
                             if rise < LIFT_MIN_RISE:
                                 rospy.logerr(
                                     f"[FALHA] O braco subiu mas a caixa real ficou para tras "
@@ -2858,12 +2888,194 @@ class GazeboNBVRunner(NBVMelhorias):
                             f"[SUCESSO] Objeto capturado e elevado em ({cx:.3f}, {cy:.3f}, {cz:.3f}) | "
                             f"Medicamento={self.best_episode_drug} (conf={self.best_episode_ocr_conf:.2f})!"
                         )
+                        self._last_grasp = {"ee_z": float(grasp_pos[2]), "prefer": grasp_prefer, "lift_z": float(lift_pos[2])}
                         return True
             else:
                 self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
         return False
 
-    def run_episode(self) -> None:
+    def _place_and_return(self) -> bool:
+        """Etapa 5 (colocar a caixa no destino) + Etapa 6 (voltar ao Home)."""
+        rospy.loginfo("\n==================== ETAPA 5: TRANSPORTE E COLOCAÇÃO (PLACE) ====================")
+        g = getattr(self, "_last_grasp", None)
+        if g is None:
+            return False
+        px, py = float(self.place_xy[0]), float(self.place_xy[1])
+        prefer = g["prefer"]
+        # a caixa esta presa na mesma posicao relativa ao EE da pega: com a mesa na mesma
+        # altura, o EE da pega + folga deixa o fundo da caixa ~1 cm acima da mesa
+        place_z = g["ee_z"] + PLACE_TABLE_CLEARANCE
+        above_z = g["lift_z"]
+        truth_init = getattr(self, "_truth_before_grasp", None)
+
+        placed = False
+        if self.move_ee_topdown([px, py, above_z], label="Transporte (Pre-Place)", prefer=prefer):
+            # a caixa presa no MoveIt tem o tamanho ESTIMADO: na descida ela 'colidiria' com a mesa
+            if not self.dry_run and self.scene is not None:
+                self.attach_target_box_to_gripper(attach=False)
+                self.scene.remove_world_object(self.moveit_box_id)
+                rospy.sleep(0.10)
+            if self.move_ee_topdown([px, py, place_z], label="Descida (Place)", prefer=prefer):
+                self.set_gripper(open_gripper=True)
+                rospy.sleep(0.5)
+                placed = True
+            else:
+                rospy.logerr("[Place] Descida ao destino falhou; soltando a caixa no alto nao e seguro, mantendo presa.")
+            self.move_ee_topdown([px, py, above_z], label="Recuo (Place)", prefer=prefer)
+        else:
+            rospy.logerr(f"[Place] Sem caminho ate o destino ({px:.3f}, {py:.3f}).")
+
+        truth = self._gazebo_box_truth_base()
+        ok = False
+        if truth is not None:
+            c, R, ext, _ = truth
+            err = float(np.hypot(c[0] - px, c[1] - py))
+            tilt = float("nan")
+            if truth_init is not None:
+                up_init = truth_init[1].T @ np.array([0.0, 0.0, 1.0])
+                up_now = R.T @ np.array([0.0, 0.0, 1.0])
+                tilt = float(np.degrees(np.arccos(np.clip(float(np.dot(up_init, up_now)), -1.0, 1.0))))
+            on_table = abs(float(c[2]) - 0.5 * float(ext[2])) < 0.02
+            ok = placed and err <= PLACE_MAX_ERR and on_table and (np.isnan(tilt) or tilt < 15.0)
+            self._ep.update(
+                erro_colocacao_cm=round(err * 100, 1), inclinacao_final_graus=round(tilt, 1),
+                caixa_na_mesa=bool(on_table),
+            )
+            rospy.loginfo(
+                f"[Gazebo Truth] caixa no destino: centro={np.round(c, 3)} | erro={err * 100:.1f} cm "
+                f"(max {PLACE_MAX_ERR * 100:.0f}) | inclinacao={tilt:.0f} graus | na mesa={on_table}"
+            )
+            # caixa no destino vira obstaculo para a volta ao Home
+            self.sync_target_box_in_moveit([float(c[0]), float(c[1]), float(c[2])], tuple(float(v) for v in ext))
+        self._ep["colocou"] = bool(ok)
+        rospy.loginfo(f"[{'SUCESSO' if ok else 'FALHA'}] Colocacao em ({px:.3f}, {py:.3f}).")
+
+        rospy.loginfo("\n==================== ETAPA 6: RETORNO À POSIÇÃO INICIAL ====================")
+        home_ok = self.go_to_home_ready_pose() or self.go_to_home_ready_pose()
+        if home_ok:
+            self.set_gripper(open_gripper=False)
+        self._ep["voltou_home"] = bool(home_ok)
+        return ok and home_ok
+
+    def _record_box_reset_pose(self) -> None:
+        """Guarda a pose inicial da caixa no Gazebo (frame world) para os resets entre episodios."""
+        try:
+            from gazebo_msgs.msg import ModelStates
+
+            st = rospy.wait_for_message("/gazebo/model_states", ModelStates, timeout=3.0)
+            self._box_reset_pose = st.pose[list(st.name).index(self.moveit_box_id)]
+            p = self._box_reset_pose.position
+            rospy.loginfo(f"[Reset] Pose inicial da caixa guardada (world): ({p.x:.3f}, {p.y:.3f}, {p.z:.3f})")
+        except Exception as exc:
+            self._box_reset_pose = None
+            rospy.logwarn(f"[Reset] Nao foi possivel guardar a pose da caixa: {exc}")
+
+    def _reset_box(self, jitter: bool) -> None:
+        """Recoloca a caixa na pose inicial (reset do cenario pelo simulador, entre episodios)."""
+        pose0 = getattr(self, "_box_reset_pose", None)
+        if pose0 is None:
+            return
+        try:
+            import copy
+
+            from gazebo_msgs.msg import ModelState
+            from gazebo_msgs.srv import SetModelState
+            from scipy.spatial.transform import Rotation as Rot
+
+            msg = ModelState()
+            msg.model_name = self.moveit_box_id
+            msg.reference_frame = "world"
+            msg.pose = copy.deepcopy(pose0)
+            msg.pose.position.z += 0.003  # solta de leve, sem nascer dentro da mesa
+            desc = "pose original"
+            if jitter:
+                rng = np.random.default_rng()
+                dx, dy = rng.uniform(-0.03, 0.03, 2)
+                dyaw = float(rng.uniform(-20.0, 20.0))
+                msg.pose.position.x += float(dx)
+                msg.pose.position.y += float(dy)
+                q0 = pose0.orientation
+                q = (Rot.from_euler("z", dyaw, degrees=True) * Rot.from_quat([q0.x, q0.y, q0.z, q0.w])).as_quat()
+                msg.pose.orientation.x, msg.pose.orientation.y, msg.pose.orientation.z, msg.pose.orientation.w = q
+                desc = f"pose original + jitter (dx={dx * 100:+.1f} cm, dy={dy * 100:+.1f} cm, yaw={dyaw:+.0f} graus)"
+            rospy.wait_for_service("/gazebo/set_model_state", timeout=2.0)
+            rospy.ServiceProxy("/gazebo/set_model_state", SetModelState)(msg)
+            rospy.sleep(1.0)  # deixa a caixa assentar
+            rospy.loginfo(f"[Reset] Caixa recolocada: {desc}")
+        except Exception as exc:
+            rospy.logwarn(f"[Reset] Falha ao recolocar a caixa: {exc}")
+
+    def run_episodes(self, n: int, jitter: bool = False) -> None:
+        """Loop de N episodios (pegar -> colocar -> voltar), com reset da caixa entre eles."""
+        if not self.dry_run:
+            self._record_box_reset_pose()
+        results = []
+        for i in range(1, n + 1):
+            if rospy.is_shutdown():
+                break
+            rospy.loginfo(f"\n#################### EPISÓDIO {i}/{n} ####################")
+            if i > 1 and not self.dry_run:
+                self.attach_target_box_to_gripper(attach=False)
+                self.set_gripper(open_gripper=True)  # solta a caixa se um episodio anterior falhou com ela presa
+                self._reset_box(jitter)  # o Home fica a cargo do proprio episodio (Etapa 0)
+            self.episode_index = i
+            res = self.run_episode()
+            res["episodio"] = i
+            results.append(res)
+            rospy.loginfo(f"[Episodio {i}] resultado: {res}")
+
+        out = cfg.NBV_OUTPUT_DIR / "gazebo_nbv_episodios.json"
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(results, f, indent=2, ensure_ascii=False)
+
+        def rate(key: str) -> str:
+            k = sum(1 for r in results if r.get(key))
+            return f"{k}/{len(results)}"
+
+        def mean(key: str) -> str:
+            v = [r[key] for r in results if isinstance(r.get(key), (int, float)) and not np.isnan(r[key])]
+            return f"{np.mean(v):.1f} (n={len(v)})" if v else "-"
+
+        rospy.loginfo(
+            "\n==================== RESUMO DOS EPISÓDIOS ====================\n"
+            f"  alvo detectado:      {rate('detectou')}\n"
+            f"  OCR confirmado:      {rate('ocr_ok')}\n"
+            f"  NBV acionado:        {rate('nbv_acionado')}\n"
+            f"  pega + elevacao:     {rate('pegou')}\n"
+            f"  colocacao:           {rate('colocou')}\n"
+            f"  voltou ao Home:      {rate('voltou_home')}\n"
+            f"  erro percepcao dxy:  {mean('erro_percepcao_dxy_cm')} cm\n"
+            f"  erro eixo de pinca:  {mean('erro_eixo_pinca_graus')} graus\n"
+            f"  erro colocacao:      {mean('erro_colocacao_cm')} cm\n"
+            f"  tempo por episodio:  {mean('tempo_s')} s\n"
+            f"  -> detalhes em {out}"
+        )
+
+    def run_episode(self) -> dict:
+        self._ep = {"detectou": False, "ocr_ok": False, "nbv_acionado": False, "pegou": False,
+                    "colocou": False, "voltou_home": False}
+        self._last_grasp = None
+        t_start = rospy.get_time()
+        try:
+            self._run_episode_body()
+        finally:
+            self._ep["tempo_s"] = round(rospy.get_time() - t_start, 1)
+            self._ep["medicamento"] = self.best_episode_drug
+            self._ep["ocr_conf"] = round(float(self.best_episode_ocr_conf), 3)
+            self._ep["ocr_ok"] = bool(self.best_episode_ocr_conf >= self.ocr_conf_thresh)
+        return dict(self._ep)
+
+    def _grasp_place_return(self, cx: float, cy: float, cz: float) -> None:
+        self._truth_before_grasp = self._gazebo_box_truth_base()
+        self._ep["pegou"] = bool(self._grasp_and_lift(cx, cy, cz))
+        if self._ep["pegou"] and self.do_place:
+            self._place_and_return()
+        elif not self._ep["pegou"]:
+            # volta ao Home mesmo sem a caixa: o proximo episodio parte da postura inicial
+            rospy.loginfo("\n==================== ETAPA 6: RETORNO À POSIÇÃO INICIAL ====================")
+            self._ep["voltou_home"] = bool(self.go_to_home_ready_pose())
+
+    def _run_episode_body(self) -> None:
         self.controller.reset()
         self.best_episode_ocr_conf = 0.0
         self.best_episode_drug = None
@@ -2893,13 +3105,15 @@ class GazeboNBVRunner(NBVMelhorias):
             self._pinch_axis_ratio = 0.0
             cx, cy, cz = [float(v) for v in c_true]
             self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
-            self._grasp_and_lift(cx, cy, cz)
+            self._ep["detectou"] = True
+            self._grasp_place_return(cx, cy, cz)
             return
 
         if not self.search_with_guard_poses() or self.memorized_target_3d is None:
             rospy.logwarn("[Search] Nenhum alvo confirmado na caixa delimitadora da bancada.")
             return
 
+        self._ep["detectou"] = True
         T_bc_1, _ = self.lookup_transforms()
         visited_cam_positions.append(T_bc_1[:3, 3].copy())
         decision_1 = self.observe_and_decide(step_idx=1)
@@ -2941,6 +3155,7 @@ class GazeboNBVRunner(NBVMelhorias):
                 self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
 
         if not self._is_ocr_confident(decision_latest) and self.max_nbv_views > 0:
+            self._ep["nbv_acionado"] = True
             refined_target, decision_nbv = self.run_frontal_nbv_inspection(
                 target_3d=np.array([cx, cy, cz], dtype=np.float32),
                 visited_cam_positions=visited_cam_positions,
@@ -2957,9 +3172,10 @@ class GazeboNBVRunner(NBVMelhorias):
                 f"(OCR_fundido={self.best_episode_drug}, conf={self.best_episode_ocr_conf:.2f} < {self.ocr_conf_thresh:.2f})."
             )
         else:
-            self._grasp_and_lift(cx, cy, cz)
+            self._grasp_place_return(cx, cy, cz)
 
-        log_path = cfg.NBV_OUTPUT_DIR / "gazebo_nbv_episode.json"
+        idx = getattr(self, "episode_index", None)
+        log_path = cfg.NBV_OUTPUT_DIR / ("gazebo_nbv_episode.json" if idx is None else f"gazebo_nbv_episode_{idx:02d}.json")
         with open(log_path, "w", encoding="utf-8") as f:
             json.dump(episode_log, f, indent=2, ensure_ascii=False)
         rospy.loginfo(f"Log completo do episódio salvo em: {log_path}")
@@ -3002,6 +3218,11 @@ def main() -> None:
         "--grasp-only", action="store_true",
         help="Pula as Etapas 1-3 e testa so a pega, com a pose REAL da caixa lida do Gazebo.",
     )
+    parser.add_argument("--episodes", type=int, default=1, help="Numero de episodios (pegar -> colocar -> voltar) em loop.")
+    parser.add_argument("--jitter", action="store_true", help="No reset entre episodios, desloca a caixa +/-3 cm e gira +/-20 graus.")
+    parser.add_argument("--no-place", action="store_true", help="Encerra apos a elevacao (sem colocar nem voltar ao Home).")
+    parser.add_argument("--place-xy", type=float, nargs=2, default=list(PLACE_XY_DEFAULT), metavar=("X", "Y"),
+                        help="Destino da caixa no frame da base (m).")
     args, _ = parser.parse_known_args()
 
     rospy.init_node("med_detector_gazebo_nbv", anonymous=True)
@@ -3051,7 +3272,12 @@ def main() -> None:
         runner.calibrate_sigma(n=2000)
         return
 
-    runner.run_episode()
+    runner.do_place = not args.no_place
+    runner.place_xy = tuple(args.place_xy)
+    if args.episodes > 1:
+        runner.run_episodes(args.episodes, jitter=args.jitter)
+    else:
+        runner.run_episode()
 
 
 if __name__ == "__main__":

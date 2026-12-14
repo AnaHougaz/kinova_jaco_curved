@@ -45,22 +45,25 @@ python3 -m py_compile core/gazebo_nbv_node.py && \
 PYTHONPATH="$PYTHONPATH:.:core" python3 core/gazebo_nbv_node.py joint_states:=/j2n6s300/joint_states 2>&1 | tee /tmp/etapa_pos_camera_fix.log
 ```
 
-cd /root/catkin_ws/src/my_workspace/med_detector
-source .venv_docker/bin/activate
-PYTHONUNBUFFERED=1 PYTHONPATH="$PYTHONPATH:.:core" stdbuf -oL -eL python3 -u core/gazebo_nbv_node.py \
-  joint_states:=/j2n6s300/joint_states 2>&1 | tee /tmp/etapa_completa.log
-
 **Suba de novo, nesta ordem:**
 
-|Terminal|Comando|
-|---|---|
-|1|`roslaunch jaco_sim jaco_realsense.launch`|
-|2|`roslaunch j2n6s300_moveit_config j2n6s300_gazebo_demo.launch` (espere "You can start planning now!")|
-|3|`rosrun jaco_sim sync_gazebo_lab.py && rosrun jaco_sim planning_scene_lab.py`, depois ative o `.venv_docker` e rode o pipeline|
+| Terminal | Comando                                                                                                                        |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| 1        | `roslaunch jaco_sim jaco_realsense.launch`                                                                                     |
+| 2        | `roslaunch j2n6s300_moveit_config j2n6s300_gazebo_demo.launch` (espere "You can start planning now!")                          |
+| 3        | `rosrun jaco_sim sync_gazebo_lab.py && rosrun jaco_sim planning_scene_lab.py`, depois ative o `.venv_docker` e rode o pipeline |
 **Antes de rodar, recoloque a caixa no lugar.** Ela foi deslocada e inclinada na tentativa anterior: foi detectada em `(-0.304, -0.163)`, com a normal da tampa inclinada (`[-0.48, -0.31, 0.82]`).
 
+## Terminal 3
+## de lado
+```bash
+rosrun jaco_sim sync_gazebo_lab.py lado && rosrun jaco_sim planning_scene_lab.py lado
 ```
-rosrun jaco_sim sync_gazebo_lab.py
+## de cima
+```bash
+rosrun jaco_sim sync_gazebo_lab.py cima && rosrun jaco_sim planning_scene_lab.py lado
+```
+```bash
 PYTHONUNBUFFERED=1 PYTHONPATH="$PYTHONPATH:.:core" stdbuf -oL -eL python3 -u core/gazebo_nbv_node.py \
-  joint_states:=/j2n6s300/joint_states 2>&1 | tee /tmp/etapa_completa.log
+  joint_states:=/j2n6s300/joint_states --episodes 5 2>&1 | tee /tmp/loop_cima.log
 ```
