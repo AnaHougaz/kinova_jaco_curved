@@ -30,6 +30,7 @@ DEFAULT_MED_LIST = [
     "DORFLEX",
     "NEOSALDINA",
     "BUSCOPAN",
+    "MICOFENOLATO",
 ]
 
 

@@ -1343,10 +1343,84 @@ class GazeboNBVRunner(NBVMelhorias):
         num_waypoints: int = 8,
     ) -> bool:
         tgt = np.asarray(target_3d, dtype=np.float32)
-        p_goal = np.array([tgt[0], tgt[1], max(tgt[2] + stop_height_above_target, 0.28)], dtype=np.float32)
+        if self.dry_run or self.move_group is None or self.ik_srv is None:
+            p_goal = np.array([tgt[0], tgt[1], max(tgt[2] + stop_height_above_target, 0.28)], dtype=np.float32)
+            return self.move_camera_lookat_trajectory(
+                target_3d=tgt,
+                p_goal=p_goal,
+                num_waypoints=num_waypoints,
+                label="Gaze-Locked Approach",
+            )
+
+        _, T_ee_cam = self.lookup_transforms()
+        T_cam_ee = np.linalg.inv(T_ee_cam)
+        curr_q = list(self.move_group.get_current_joint_values())
+
+        to_base = np.array([-float(tgt[0]), -float(tgt[1])], dtype=float)
+        front_az = float(np.arctan2(to_base[1], to_base[0])) if np.linalg.norm(to_base) > 1e-4 else 0.0
+
+        best_q_adj: Optional[List[float]] = None
+        best_cam_pos: Optional[np.ndarray] = None
+        best_score = float("inf")
+        best_desc = ""
+
+        for dist in (0.32, 0.36, 0.28):
+            for el_deg in (50.0, 62.0, 40.0):
+                el_rad = np.radians(el_deg)
+                horiz = dist * float(np.cos(el_rad))
+                for az_off in (0.0, 25.0, -25.0, 50.0, -50.0):
+                    az = front_az + np.radians(az_off)
+                    cam_pos = np.array(
+                        [
+                            float(tgt[0]) + horiz * float(np.cos(az)),
+                            float(tgt[1]) + horiz * float(np.sin(az)),
+                            float(tgt[2]) + dist * float(np.sin(el_rad)),
+                        ],
+                        dtype=np.float32,
+                    )
+                    r_xy = float(np.hypot(cam_pos[0], cam_pos[1]))
+                    if not (0.18 <= r_xy <= 0.78) or cam_pos[2] < 0.20:
+                        continue
+
+                    T_look = look_at_pose_base(cam_pos, tgt)
+                    for roll_deg in (0.0, -30.0, 30.0, -60.0, 60.0, -90.0, 90.0):
+                        rad = np.radians(roll_deg)
+                        c, s = float(np.cos(rad)), float(np.sin(rad))
+                        R_z = np.array(
+                            [[c, -s, 0.0, 0.0], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+                            dtype=np.float32,
+                        )
+                        T_ee = (T_look @ R_z) @ T_cam_ee
+                        pg = PoseStamped()
+                        pg.header.frame_id = self.base_frame
+                        pg.header.stamp = rospy.Time.now()
+                        pg.pose = matrix_to_ros_pose(T_ee)
+
+                        ik_joints = self._solve_ik_fast(pg, seed_joints=curr_q)
+                        if ik_joints is None:
+                            continue
+                        ok_anti, sigma_min, kin_cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
+                        if not ok_anti:
+                            continue
+
+                        score = kin_cost + 0.015 * abs(roll_deg) + 0.5 * abs(az_off) / 25.0
+                        if score < best_score:
+                            best_score = score
+                            best_q_adj = [float(v) for v in q_adj]
+                            best_cam_pos = cam_pos
+                            best_desc = f"d={dist:.2f}m, elev={el_deg:.0f}°, az_off={az_off:+.0f}°, roll={roll_deg:+.0f}°, sigma={sigma_min:.3f}"
+                if best_q_adj is not None and dist == 0.32:
+                    break
+
+        if best_q_adj is None or best_cam_pos is None:
+            rospy.logerr("[Approach] Nenhuma pose de aproximação viável encontrada pelo IK/SVD.")
+            return False
+
+        rospy.loginfo(f"[Gaze-Locked Approach] Pose alvo validada ({best_desc}) -> cam={np.round(best_cam_pos, 3)}")
         return self.move_camera_lookat_trajectory(
             target_3d=tgt,
-            p_goal=p_goal,
+            p_goal=best_cam_pos,
+            fallback_joints=best_q_adj,
             num_waypoints=num_waypoints,
             label="Gaze-Locked Approach",
         )
@@ -1392,19 +1466,22 @@ class GazeboNBVRunner(NBVMelhorias):
             return []
 
         tgt = np.asarray(target_3d, dtype=float)
+        rolls_nbv = (0.0, -30.0, 30.0, -60.0, 60.0, -90.0, 90.0)
+        raw_cands = self._fallback_frontal_hemisphere_viewcands(
+            tgt, dists=(0.28, 0.34), roll_offsets_deg=rolls_nbv
+        )
+        mode_tag = "NBV_Vista"
         if label_normal is not None and float(np.linalg.norm(label_normal)) > 1e-4:
-            raw_cands = self.generate_cone_candidates(
+            cone_cands = self.generate_cone_candidates(
                 target_3d=tgt,
                 label_normal=label_normal,
-                dists=(0.30, 0.38),
-                thetas_deg=(10.0, 25.0, 40.0),
+                dists=(0.28, 0.34),
+                thetas_deg=(20.0, 40.0, 55.0),
                 n_phi=8,
-                roll_offsets_deg=(-30.0, 0.0, 30.0),
+                roll_offsets_deg=rolls_nbv,
             )
+            raw_cands = cone_cands + raw_cands
             mode_tag = "ConeNormal"
-        else:
-            raw_cands = self._fallback_frontal_hemisphere_viewcands(tgt, dists=(0.30, 0.38))
-            mode_tag = "HemisferioFrontal"
 
         visited_rays: List[np.ndarray] = []
         for p_vis in visited_cam_positions:
@@ -1434,7 +1511,7 @@ class GazeboNBVRunner(NBVMelhorias):
             pre_scored.append((prior_info, c))
 
         pre_scored.sort(key=lambda item: item[0], reverse=True)
-        top_10 = [c for _, c in pre_scored[:10]]
+        top_10 = [c for _, c in pre_scored[:24]]
 
         _, T_ee_cam = self.lookup_transforms()
         T_cam_ee = np.linalg.inv(T_ee_cam)
@@ -1593,83 +1670,89 @@ class GazeboNBVRunner(NBVMelhorias):
                 f"xyz=({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
             )
             return True
+        if self.ik_srv is None:
+            rospy.logerr(f"[{label}] /compute_ik indisponivel; nao ha como resolver a pega.")
+            return False
+
+        from scipy.spatial.transform import Rotation as Rot
 
         curr_q = list(self.move_group.get_current_joint_values())
-        yaw_candidates = (0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0)
+        yaws = (0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0)
+        tilts_deg = (0.0, 5.0, 10.0, 15.0, 20.0, 25.0)
+        phi = float(np.arctan2(pos[1], pos[0]))
+        tang = np.array([-np.sin(phi), np.cos(phi), 0.0])  # eixo tangencial na base
 
-        best_q_adj: Optional[List[float]] = None
-        best_cost = float("inf")
-        best_yaw = 0.0
+        best = None  # (cost, q_adj, tilt, sign, yaw)
+        for tilt in tilts_deg:
+            signs = (1.0,) if tilt == 0.0 else (1.0, -1.0)
+            for sign in signs:
+                for yaw in yaws:
+                    q_top = top_down_quaternion_xyzw(yaw)
+                    R = Rot.from_rotvec(np.radians(sign * tilt) * tang) * Rot.from_quat(q_top)
+                    quat = R.as_quat()
 
-        for yaw_deg in yaw_candidates:
-            quat = top_down_quaternion_xyzw(yaw_deg)
-            pose_goal = PoseStamped()
-            pose_goal.header.frame_id = self.base_frame
-            pose_goal.header.stamp = rospy.Time.now()
-            pose_goal.pose.position.x = float(pos[0])
-            pose_goal.pose.position.y = float(pos[1])
-            pose_goal.pose.position.z = float(pos[2])
-            pose_goal.pose.orientation.x = float(quat[0])
-            pose_goal.pose.orientation.y = float(quat[1])
-            pose_goal.pose.orientation.z = float(quat[2])
-            pose_goal.pose.orientation.w = float(quat[3])
+                    pose_goal = PoseStamped()
+                    pose_goal.header.frame_id = self.base_frame
+                    pose_goal.header.stamp = rospy.Time.now()
+                    pose_goal.pose.position.x = float(pos[0])
+                    pose_goal.pose.position.y = float(pos[1])
+                    pose_goal.pose.position.z = float(pos[2])
+                    pose_goal.pose.orientation.x = float(quat[0])
+                    pose_goal.pose.orientation.y = float(quat[1])
+                    pose_goal.pose.orientation.z = float(quat[2])
+                    pose_goal.pose.orientation.w = float(quat[3])
 
-            if self.ik_srv is not None:
-                ik_joints = self._solve_ik_fast(pose_goal, seed_joints=curr_q)
-                if ik_joints is not None:
-                    ok_anti, _, cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
-                    if ok_anti and cost < best_cost:
-                        best_cost = cost
-                        best_q_adj = [float(v) for v in q_adj]
-                        best_yaw = yaw_deg
+                    ik_joints = self._solve_ik_fast(pose_goal, seed_joints=curr_q)
+                    if ik_joints is None:
+                        continue
+                    ok, _, cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
+                    if ok and (best is None or cost < best[0]):
+                        best = (cost, [float(v) for v in q_adj], tilt, sign, yaw)
+            if best is not None:
+                break  # menor inclinacao que funcionou; nao procura inclinacoes maiores
 
-        if best_q_adj is not None:
-            rospy.loginfo(
-                f"[{label}] IK sem contorção (yaw={best_yaw:+.0f}°, custo={best_cost:.2f}) -> "
+        if best is None:
+            rospy.logerr(
+                f"[{label}] Nenhuma orientacao com tilt <= 25 graus alcanca "
                 f"xyz=({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
             )
-            return self.move_joints_safe(best_q_adj, label=label)
+            return False
 
-        quat = top_down_quaternion_xyzw(0.0)
-        pose_goal = PoseStamped()
-        pose_goal.header.frame_id = self.base_frame
-        pose_goal.header.stamp = rospy.Time.now()
-        pose_goal.pose.position.x = float(pos[0])
-        pose_goal.pose.position.y = float(pos[1])
-        pose_goal.pose.position.z = float(pos[2])
-        pose_goal.pose.orientation.x = float(quat[0])
-        pose_goal.pose.orientation.y = float(quat[1])
-        pose_goal.pose.orientation.z = float(quat[2])
-        pose_goal.pose.orientation.w = float(quat[3])
-
-        pose_fb = PoseStamped()
-        pose_fb.header = pose_goal.header
-        pose_fb.pose = compensate_ik_pose(pose_goal.pose)
-        self.move_group.set_start_state_to_current_state()
-        self.move_group.set_pose_target(pose_fb)
-        ok = self.move_group.go(wait=True)
-        self.move_group.stop()
-        self.move_group.clear_pose_targets()
-        rospy.sleep(0.12)
-        return bool(ok)
+        rospy.loginfo(
+            f"[{label}] tilt={best[2]:.0f} graus (lado {best[3]:+.0f}), "
+            f"yaw={best[4]:+.0f} graus, custo={best[0]:.2f} -> "
+            f"xyz=({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
+        )
+        return self.move_joints_safe(best[1], label=label)
 
     def set_gripper(self, open_gripper: bool) -> bool:
         state_str = "ABRIR" if open_gripper else "FECHAR"
-        target_val = 0.10 if open_gripper else 1.15
+        named_target = "Open" if open_gripper else "Close"
 
         if self.dry_run or self.gripper_group is None:
-            rospy.loginfo(f"[Dry-Run] Garra: {state_str} (valor alvo={target_val:.2f} rad).")
+            rospy.loginfo(f"[Dry-Run] Garra: {state_str} (alvo nomeado='{named_target}').")
             return True
 
         try:
-            joint_vals = self.gripper_group.get_current_joint_values()
-            target_joints = [target_val for _ in joint_vals]
-            self.gripper_group.set_joint_value_target(target_joints)
-            ok = self.gripper_group.go(wait=True)
+            self.gripper_group.set_start_state_to_current_state()
+            self.gripper_group.set_named_target(named_target)
+            ok = bool(self.gripper_group.go(wait=True))
             self.gripper_group.stop()
+            self.gripper_group.clear_pose_targets()
             rospy.sleep(0.20)
-            rospy.loginfo(f"[Grasp] Garra {state_str}: {'OK' if ok else 'FALHOU'}")
-            return bool(ok)
+
+            final_vals = list(self.gripper_group.get_current_joint_values())
+            mean_angle = sum(final_vals) / max(len(final_vals), 1)
+            # Ao fechar sobre a caixa no Gazebo, o contato físico trava os dedos (~0.55-0.95 rad)
+            # antes de 1.20 rad; isso já configura preensão válida mesmo se go() retornar False.
+            if not open_gripper and not ok and mean_angle >= 0.45:
+                ok = True
+
+            rospy.loginfo(
+                f"[Grasp] Garra {state_str} ('{named_target}'): {'OK' if ok else 'FALHOU'} "
+                f"(juntas={[round(v, 3) for v in final_vals]})"
+            )
+            return ok
         except Exception as exc:
             rospy.logwarn(f"[Grasp] Erro ao acionar garra ({state_str}): {exc}")
             return False
@@ -1686,13 +1769,28 @@ class GazeboNBVRunner(NBVMelhorias):
             if valid_items[0][3] is not None:
                 self.estimated_label_normal = valid_items[0][3]
 
+        rgb_upright, _, _ = derotate_image_for_detector(rgb, T_base_cam)
         ocr_results = []
         best_conf = 0.0
         best_drug = None
         for det in detections:
             x1, y1, x2, y2 = [int(round(v)) for v in det.bbox_xyxy]
-            crop = rgb[max(0, y1):min(rgb.shape[0], y2), max(0, x1):min(rgb.shape[1], x2)]
+            pad_x = int(0.10 * max(1, x2 - x1))
+            pad_y = int(0.10 * max(1, y2 - y1))
+            crop = rgb_upright[
+                max(0, y1 - pad_y):min(rgb_upright.shape[0], y2 + pad_y),
+                max(0, x1 - pad_x):min(rgb_upright.shape[1], x2 + pad_x),
+            ]
             ocr_res = self.ocr_runner.read_crop(crop)
+            c0 = float(getattr(ocr_res, "confidence", getattr(ocr_res, "score", getattr(ocr_res, "match_score", 0.0))) or 0.0)
+            if c0 < self.ocr_conf_thresh and crop.size > 0:
+                for k_rot in (1, 2, 3):
+                    rot_crop = np.ascontiguousarray(np.rot90(crop, k=k_rot))
+                    cand_res = self.ocr_runner.read_crop(rot_crop)
+                    c_rot = float(getattr(cand_res, "confidence", getattr(cand_res, "score", getattr(cand_res, "match_score", 0.0))) or 0.0)
+                    if c_rot > c0:
+                        ocr_res = cand_res
+                        c0 = c_rot
             ocr_results.append(ocr_res)
 
             conf_val = float(
@@ -1803,18 +1901,26 @@ class GazeboNBVRunner(NBVMelhorias):
             )
         else:
             rospy.loginfo("\n==================== ETAPA 4: PEGA E ELEVAÇÃO (GRASP & LIFT) ====================")
-            grasp_pos = [cx, cy, max(cz + self.grasp_z_offset, 0.03)]
-            lift_pos = [cx, cy, max(cz + 0.20, 0.24)]
+            pre_grasp_pos = [cx, cy, max(cz + 0.16, 0.20)]
+            grasp_pos = [cx, cy, max(cz + self.grasp_z_offset, 0.045)]
+            lift_pos = [cx, cy, max(cz + 0.22, 0.26)]
 
             self.set_gripper(open_gripper=True)
-            self.attach_target_box_to_gripper(attach=True)
-            if self.move_ee_topdown(grasp_pos, label="Descida Final (Grasp)"):
-                self.set_gripper(open_gripper=False)
-                if self.move_ee_topdown(lift_pos, label="Elevação (Lift)"):
-                    rospy.loginfo(
-                        f"[SUCESSO] Objeto capturado e elevado em ({cx:.3f}, {cy:.3f}, {cz:.3f}) | "
-                        f"Medicamento={self.best_episode_drug} (conf={self.best_episode_ocr_conf:.2f})!"
-                    )
+            if self.move_ee_topdown(pre_grasp_pos, label="Pré-Pega (Pre-Grasp)"):
+                if not self.dry_run and self.scene is not None:
+                    self.scene.remove_world_object(self.moveit_box_id)
+                    rospy.sleep(0.10)
+                if self.move_ee_topdown(grasp_pos, label="Descida Final (Grasp)"):
+                    self.set_gripper(open_gripper=False)
+                    self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
+                    self.attach_target_box_to_gripper(attach=True)
+                    if self.move_ee_topdown(lift_pos, label="Elevação (Lift)"):
+                        rospy.loginfo(
+                            f"[SUCESSO] Objeto capturado e elevado em ({cx:.3f}, {cy:.3f}, {cz:.3f}) | "
+                            f"Medicamento={self.best_episode_drug} (conf={self.best_episode_ocr_conf:.2f})!"
+                        )
+                else:
+                    self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
 
         log_path = cfg.NBV_OUTPUT_DIR / "gazebo_nbv_episode.json"
         with open(log_path, "w", encoding="utf-8") as f:

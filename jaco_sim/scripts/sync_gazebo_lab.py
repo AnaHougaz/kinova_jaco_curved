@@ -8,6 +8,26 @@ from geometry_msgs.msg import Pose
 
 LADO = -1.0  # deve ser igual ao do planning_scene_lab.py
 
+# Cenarios da caixa de remedio (uso: rosrun jaco_sim <script> [cima|lado], padrao: cima)
+#   cima: caixa DEITADA, rotulo virado para o teto -> a aproximacao ja le; testa a PEGA.
+#   lado: caixa EM PE, rotulo de lado para o robo (+Y da base) -> de cima nao se le;
+#         o NBV precisa orbitar a caixa para achar o rotulo; testa a PERCEPCAO ATIVA.
+# (x, y, z) no frame da base com y multiplicado por LADO; rotacao Rz(yaw) @ Ry(pitch);
+# tamanho = caixa ja girada, alinhada aos eixos da base (para a PlanningScene).
+CAIXA_X, CAIXA_Y = -0.385, 0.240
+CENARIOS_CAIXA = {
+    "cima": dict(z=0.025, yaw=0.0, pitch=-90.0, size=(0.09, 0.13, 0.06)),
+    "lado": dict(z=0.045, yaw=90.0, pitch=0.0, size=(0.13, 0.06, 0.09)),
+}
+
+
+def cenario_caixa():
+    args = rospy.myargv()[1:]
+    nome = args[0] if args else "cima"
+    if nome not in CENARIOS_CAIXA:
+        raise SystemExit(f"Cenario invalido '{nome}'. Use: cima | lado")
+    return nome, CENARIOS_CAIXA[nome]
+
 
 def pose_to_mat(p):
     qx, qy, qz, qw = p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w
@@ -76,6 +96,8 @@ def make_box_sdf(name, sx, sy, sz, rgba):
 
 def main():
     rospy.init_node("diag_and_sync_gazebo", anonymous=True)
+    nome_cenario, cen = cenario_caixa()
+    print(f"Cenario da caixa: {nome_cenario}")
     for srv in ("/gazebo/get_world_properties", "/gazebo/spawn_sdf_model", "/gazebo/set_model_state"):
         rospy.wait_for_service(srv, timeout=10.0)
     get_props = rospy.ServiceProxy("/gazebo/get_world_properties", GetWorldProperties)
@@ -113,8 +135,14 @@ def main():
 
     T_world_base = T_world_robot.dot(T_robot_base)
 
-    def base_to_world(x, y, z):
+    def base_to_world(x, y, z, yaw_base_deg=0.0, pitch_base_deg=0.0):
+        """Rotacao Rz(yaw) @ Ry(pitch) no frame da base (nao e espelhada por LADO)."""
         T_bo = np.eye(4)
+        cy, sy = np.cos(np.radians(yaw_base_deg)), np.sin(np.radians(yaw_base_deg))
+        cp, sp = np.cos(np.radians(pitch_base_deg)), np.sin(np.radians(pitch_base_deg))
+        Rz = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]])
+        Ry = np.array([[cp, 0.0, sp], [0.0, 1.0, 0.0], [-sp, 0.0, cp]])
+        T_bo[:3, :3] = Rz.dot(Ry)
         T_bo[:3, 3] = [x, LADO * y, z]
         return mat_to_pose(T_world_base.dot(T_bo))
 
@@ -157,7 +185,11 @@ def main():
         move_ou_cria(tabuleiro, "", base_to_world(-0.260, 0.280, -0.005))
 
     sdf_caixa = open("/root/catkin_ws/src/my_workspace/jaco_sim/models/caixa_micofenolato/model.sdf").read()
-    move_ou_cria("caixa_micofenolato", sdf_caixa, base_to_world(-0.450, 0.260, 0.040))
+    # r_xy ~0.45 m. Rotulo = face +X do modelo; o cenario define para onde ela aponta.
+    move_ou_cria(
+        "caixa_micofenolato", sdf_caixa,
+        base_to_world(CAIXA_X, CAIXA_Y, cen["z"], yaw_base_deg=cen["yaw"], pitch_base_deg=cen["pitch"]),
+    )
     print("Sincronizacao concluida.")
 
 

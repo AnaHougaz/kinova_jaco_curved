@@ -1,6 +1,7 @@
 import _path  # noqa: F401
 import argparse
 import json
+import os
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -227,15 +228,25 @@ def quat_to_matrix_4x4(tx: float, ty: float, tz: float, qx: float, qy: float, qz
     return T
 
 
+# O IKFast do Kinova resolve para um frame girado -90 graus em Z em relacao ao
+# j2n6s300_end_effector do URDF; KDL/TRAC-IK resolvem direto no frame do URDF.
+# O no detecta qual e o caso no inicio (calibrate_ik_frame_compensation).
+IK_COMPENSATE_Z90 = os.environ.get("IK_COMPENSATE_Z90", "1") != "0"  # scripts diag_*: defina 0 p/ KDL/TRAC-IK
+
+
 def compensate_ik_pose(pose: Pose) -> Pose:
     """
     Compensa o offset fixo de -90° em Z entre o plugin IKFast (j2n6s300_arm_kinematics)
     e o link j2n6s300_end_effector do URDF: equivale a T_pose @ R_z(+90°).
+    Sem efeito quando IK_COMPENSATE_Z90 = False (solver numerico no frame do URDF).
     """
     out = Pose()
     out.position.x = pose.position.x
     out.position.y = pose.position.y
     out.position.z = pose.position.z
+    if not IK_COMPENSATE_Z90:
+        out.orientation = pose.orientation
+        return out
     x, y, z, w = pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w
     s = float(np.sqrt(0.5))  # sin(45°) = cos(45°)
     out.orientation.x = (x + y) * s
@@ -319,6 +330,35 @@ def shortest_angular_distance(from_angle: float, to_angle: float) -> float:
     return float((to_angle - from_angle + np.pi) % (2.0 * np.pi) - np.pi)
 
 
+# rad: maior variacao aceita por junta no gaze lock e na aproximacao (calibrar)
+MAX_JOINT_STEP = 1.2
+BOX_DIMS_MODEL = (0.06, 0.13, 0.09)  # caixa_micofenolato no frame do proprio modelo (model.sdf)
+# NBV: orbitar a caixa exige girar mais as juntas; o MoveIt planeja o trajeto checando colisao
+NBV_MAX_JOINT_STEP = 2.0
+# Etapa 3.5: com TRAC-IK o envelope nao e mais limitado a 0.48..0.58 m (isso era o IKFast
+# descartando solucoes com j2/j3 > pi). Vistas mais proximas favorecem o OCR.
+NBV_DISTS = (0.36, 0.42, 0.48)
+NBV_MIN_DZ = 0.12  # altura minima da camera acima do centroide do alvo
+# Etapa 4: busca do menor tilt (pega por cima) ao maior; lateral/inclinada so como fallback
+GRASP_TILT_PRIMARY = (0.0, 60.0)
+GRASP_TILT_FALLBACK = (65.0, 95.0)
+GRASP_LATERAL_TILT = 65.0
+# rad (media dos 3 dedos): parados entre esses valores = travados pela caixa.
+# ~0 = empurrados de volta / nao fecharam; ~1.2 = fecharam no vazio
+FINGER_HOLD_RANGE = (0.12, 1.10)
+GRASP_TIP_ABOVE_CENTER = 0.005  # m: pontas dos dedos logo acima do centro da caixa
+GRASP_EE_ABOVE_TOP = 0.015  # m: EE acima da tampa (no contato a junta do meio fica ~no nivel do EE)
+FINGERTIP_SWEEP_DROP = 0.042  # m: ponto mais baixo da ponta do dedo abaixo do EE ao fechar (FK)
+GRASP_TABLE_CLEARANCE = 0.010  # m: folga das pontas sobre a mesa
+# Aperto = alvo ALEM do ponto de contato. O controlador dos dedos e P puro (p=10, esforco
+# max 2 N.m): com alvo 1.2 os 3 saturam e o dedo 1 (sozinho) perde para os dedos 2+3 juntos,
+# e a caixa empurra o dedo 1 para fora. Com alvo = contato + delta o esforco fica abaixo da
+# saturacao e o dedo 1 recua so ate equilibrar (e1 ~ 2*e23).
+FINGER_GRIP_DELTA = 0.12  # rad -> ~1.2 N.m por dedo
+FINGER_CLOSE_RAMP_S = 4.0  # fechamento lento: o primeiro dedo a tocar nao arremessa a caixa
+LIFT_MIN_RISE = 0.05  # m: a caixa real (Gazebo) precisa subir isso para contar como sucesso
+
+
 class GazeboNBVRunner(NBVMelhorias):
     def __init__(
         self,
@@ -346,6 +386,7 @@ class GazeboNBVRunner(NBVMelhorias):
         require_ocr: bool = False,
         dry_run: bool = False,
         use_wbf: bool = False,
+        grasp_only: bool = False,
     ) -> None:
         self.init_nbv_params()
         if sigma_hard is not None:
@@ -375,6 +416,7 @@ class GazeboNBVRunner(NBVMelhorias):
         self.require_ocr = require_ocr
         self.dry_run = dry_run
         self.use_wbf = use_wbf
+        self.grasp_only = grasp_only
 
         self.latest_rgb: Optional[np.ndarray] = None
         self.latest_depth: Optional[np.ndarray] = None
@@ -445,6 +487,8 @@ class GazeboNBVRunner(NBVMelhorias):
                     rospy.loginfo("[MoveIt] Serviço /compute_ik conectado.")
                 except Exception:
                     rospy.logwarn("[MoveIt] Serviço /compute_ik indisponível; usando planejador padrão.")
+                if self.ik_srv is not None:
+                    self.calibrate_ik_frame_compensation()
 
                 try:
                     import moveit_commander
@@ -545,7 +589,7 @@ class GazeboNBVRunner(NBVMelhorias):
                 if ws.min_radius_xy + 0.05 <= np.hypot(tx, ty) <= ws.max_radius_xy - 0.08:
                     break
             else:
-                tx, ty = -0.45, -0.26
+                tx, ty = -0.385, -0.24
             tz = max(ws.z_min + 0.09, 0.042)
             yaw = float(rng.uniform(-np.pi, np.pi))
             msg = ModelState()
@@ -583,9 +627,51 @@ class GazeboNBVRunner(NBVMelhorias):
         self.scene.add_box(self.workbench_id, pose, size=size)
         rospy.sleep(0.10)
 
+    def _estimate_pinch_axis(self, pts: np.ndarray) -> None:
+        """Eixo MENOR da tampa (PCA 2D dos pontos do topo, frame da base): os dedos fecham ao longo dele.
+        Mais robusto que as extensoes p10-p90 da ROI, que misturam pontos da mesa."""
+        try:
+            z_top = float(np.percentile(pts[:, 2], 95))
+            top = pts[pts[:, 2] > z_top - 0.012][:, :2]
+            if len(top) < 30:
+                return
+            # Retangulo de area minima com extensoes por percentil (3..97): a PCA pura era puxada
+            # pelos pixels "voadores" da borda de tras, que se espalham ao longo do raio de visao
+            # da camera (no episodio real o eixo saiu ~70 graus errado e a caixa girou 54 graus).
+            minor, ratio = self._min_area_rect_minor_axis(top)
+            if minor is None or ratio < 1.15:  # tampa quase quadrada: sem eixo preferencial
+                return
+            self._pinch_axis_pca = np.array([minor[0], minor[1], 0.0])
+            self._pinch_axis_ratio = ratio
+        except Exception:
+            pass
+
+    @staticmethod
+    def _min_area_rect_minor_axis(xy: np.ndarray) -> Tuple[Optional[np.ndarray], float]:
+        """Direcao do lado MENOR do retangulo de area minima (extensoes robustas p3..p97)."""
+        c = xy - np.median(xy, axis=0)
+        best = None
+        for ang in np.radians(np.arange(0.0, 90.0, 2.0)):
+            u = np.array([np.cos(ang), np.sin(ang)])
+            v = np.array([-u[1], u[0]])
+            pu, pv = c @ u, c @ v
+            eu = float(np.percentile(pu, 97) - np.percentile(pu, 3))
+            ev = float(np.percentile(pv, 97) - np.percentile(pv, 3))
+            if best is None or eu * ev < best[0]:
+                best = (eu * ev, u, v, eu, ev)
+        if best is None:
+            return None, 0.0
+        _, u, v, eu, ev = best
+        short, long_ = (u, ev / max(eu, 1e-6)) if eu < ev else (v, eu / max(ev, 1e-6))
+        return short / (float(np.linalg.norm(short)) + 1e-9), float(long_)
+
     def _estimate_box_dimensions(self, pc: Any) -> Tuple[float, float, float]:
         pts = getattr(pc, "points_base", None)
         if pts is not None and len(pts) >= 15:
+            self._estimate_pinch_axis(np.asarray(pts, dtype=float))
+            # altura da TAMPA medida direto nos pontos (o centroide da ROI fica puxado para as
+            # faces laterais visiveis: no cenario 'lado' cz+sz/2 deu 6.8 cm, tampa real 9.0 cm)
+            self._box_top_z_est = float(np.percentile(np.asarray(pts, dtype=float)[:, 2], 97))
             p10 = np.percentile(pts, 10, axis=0)
             p90 = np.percentile(pts, 90, axis=0)
             spans = np.clip(p90 - p10, 0.04, 0.14)
@@ -667,6 +753,14 @@ class GazeboNBVRunner(NBVMelhorias):
                         touch_links.extend(self.robot_commander.get_link_names(group=self.gripper_group_name))
                     except Exception:
                         pass
+                    try:
+                        # mao inteira (palma = link_6, dedos e pontas): a caixa agarrada encosta neles
+                        touch_links.extend(
+                            n for n in self.robot_commander.get_link_names()
+                            if "finger" in n or n.endswith("link_6") or "end_effector" in n
+                        )
+                    except Exception:
+                        pass
                 self.scene.attach_box(self.ee_frame, self.moveit_box_id, touch_links=list(set(touch_links)))
                 rospy.loginfo(f"[MoveIt Scene] Caixa '{self.moveit_box_id}' anexada à garra ({self.ee_frame}).")
             else:
@@ -676,16 +770,33 @@ class GazeboNBVRunner(NBVMelhorias):
         except Exception as exc:
             rospy.logwarn(f"[MoveIt Scene] Aviso ao anexar/desanexar caixa: {exc}")
 
+    def _wrap_joints_to_pi(self, joints: Sequence[float]) -> List[float]:
+        wrapped = [float(v) for v in joints]
+        if self.robot_commander is None or self.move_group is None:
+            return wrapped
+        for i, name in enumerate(self.move_group.get_active_joints()):
+            try:
+                j = self.robot_commander.get_joint(name)
+                low, high = float(j.min_bound()), float(j.max_bound())
+                if np.isfinite(low) and np.isfinite(high) and (high - low) >= 6.20:
+                    wrapped[i] = float((wrapped[i] + np.pi) % (2.0 * np.pi) - np.pi)
+                    wrapped[i] = float(np.clip(wrapped[i], low + 0.015, high - 0.015))
+            except Exception:
+                pass
+        return wrapped
+
     def _unwrap_and_clamp_joints(
         self,
         target_joints: Sequence[float],
         ref_joints: Optional[Sequence[float]] = None,
     ) -> List[float]:
-        out = list(target_joints)
+        out = [float(v) for v in target_joints]
         if self.robot_commander is None or self.move_group is None:
             return out
 
-        curr = list(ref_joints) if ref_joints is not None else self.move_group.get_current_joint_values()
+        curr = self._wrap_joints_to_pi(
+            list(ref_joints) if ref_joints is not None else self.move_group.get_current_joint_values()
+        )
         names = self.move_group.get_active_joints()
 
         for i, name in enumerate(names):
@@ -695,17 +806,89 @@ class GazeboNBVRunner(NBVMelhorias):
                 is_limited = np.isfinite(low) and np.isfinite(high) and (0.2 < (high - low) < 6.20)
                 if is_limited:
                     out[i] = float(np.clip(out[i], low + 0.06, high - 0.06))
-                elif i < len(curr):
-                    delta = shortest_angular_distance(float(curr[i]), float(out[i]))
-                    out[i] = float(curr[i]) + delta
+                else:
+                    # Juntas continuas no URDF sao limitadas a [-pi, pi] pelo MoveIt
+                    v_pi = float((out[i] + np.pi) % (2.0 * np.pi) - np.pi)
+                    if i < len(curr):
+                        cand = float(curr[i]) + shortest_angular_distance(float(curr[i]), v_pi)
+                        if (low + 0.015) <= cand <= (high - 0.015):
+                            v_pi = cand
+                    out[i] = float(np.clip(v_pi, low + 0.015, high - 0.015))
             except Exception:
                 pass
         return out
+
+    def calibrate_ik_frame_compensation(self) -> None:
+        """Descobre se o solver de IK precisa da rotacao de 90 graus (IKFast) ou nao (KDL/TRAC-IK).
+
+        Pega a pose atual do efetuador por FK, pede o IK com e sem a compensacao e
+        aplica FK na solucao: a opcao correta reproduz a orientacao pedida.
+        """
+        global IK_COMPENSATE_Z90
+        try:
+            from moveit_msgs.srv import GetPositionFK, GetPositionFKRequest
+
+            rospy.wait_for_service("/compute_fk", timeout=2.0)
+            fk_srv = rospy.ServiceProxy("/compute_fk", GetPositionFK)
+            ee_link = self.move_group.get_end_effector_link()
+
+            def fk(state):
+                req = GetPositionFKRequest()
+                req.header.frame_id = self.base_frame
+                req.fk_link_names = [ee_link]
+                req.robot_state = state
+                resp = fk_srv(req)
+                return resp.pose_stamped[0].pose if resp.error_code.val == 1 and resp.pose_stamped else None
+
+            state = self.robot_commander.get_current_state()
+            target = fk(state)
+            if target is None:
+                raise RuntimeError("FK da pose atual falhou")
+            q_t = np.array([target.orientation.x, target.orientation.y, target.orientation.z, target.orientation.w])
+            curr_q = list(self.move_group.get_current_joint_values()[:6])
+
+            errors = {}
+            for flag in (True, False):
+                IK_COMPENSATE_Z90 = flag
+                pg = PoseStamped()
+                pg.header.frame_id = self.base_frame
+                pg.pose = target
+                sol = self._solve_ik_fast(pg, seed_joints=curr_q, avoid_collisions=False)
+                if sol is None:
+                    continue
+                st = self.robot_commander.get_current_state()
+                names = list(st.joint_state.name)
+                pos = list(st.joint_state.position)
+                for n, v in zip(self.move_group.get_active_joints(), sol):
+                    pos[names.index(n)] = float(v)
+                st.joint_state.position = pos
+                got = fk(st)
+                if got is None:
+                    continue
+                q_g = np.array([got.orientation.x, got.orientation.y, got.orientation.z, got.orientation.w])
+                errors[flag] = float(np.degrees(2.0 * np.arccos(min(1.0, abs(float(np.dot(q_t, q_g)))))))
+
+            if not errors:
+                IK_COMPENSATE_Z90 = True
+                rospy.logwarn("[IK Calib] Nenhuma opcao resolveu a pose atual; mantendo compensacao de 90 graus.")
+                return
+            IK_COMPENSATE_Z90 = min(errors, key=errors.get)
+            rospy.loginfo(
+                f"[IK Calib] erro de orientacao: com_compensacao={errors.get(True, float('nan')):.1f} graus | "
+                f"sem_compensacao={errors.get(False, float('nan')):.1f} graus -> "
+                f"IK_COMPENSATE_Z90={IK_COMPENSATE_Z90}"
+            )
+            if errors[IK_COMPENSATE_Z90] > 2.0:
+                rospy.logwarn("[IK Calib] Nenhuma opcao reproduz a orientacao (< 2 graus): confira o frame do IK.")
+        except Exception as exc:
+            IK_COMPENSATE_Z90 = True
+            rospy.logwarn(f"[IK Calib] Calibracao falhou ({exc}); mantendo compensacao de 90 graus.")
 
     def _solve_ik_fast(
         self,
         pose_goal: PoseStamped,
         seed_joints: Optional[Sequence[float]] = None,
+        avoid_collisions: bool = True,
     ) -> Optional[List[float]]:
         if self.ik_srv is None or self.robot_commander is None or self.move_group is None:
             return None
@@ -723,7 +906,7 @@ class GazeboNBVRunner(NBVMelhorias):
             state.joint_state.position = state_pos
 
         req.ik_request.robot_state = state
-        req.ik_request.avoid_collisions = True
+        req.ik_request.avoid_collisions = avoid_collisions
         pose_comp = PoseStamped()
         pose_comp.header = pose_goal.header
         pose_comp.pose = compensate_ik_pose(pose_goal.pose)
@@ -1036,23 +1219,130 @@ class GazeboNBVRunner(NBVMelhorias):
         self.validated_guard_poses = validated
         return validated
 
-    def move_joints_safe(self, target_joints: Sequence[float], label: str = "Joint Move") -> bool:
+    def _ensure_joints_within_pi_bounds(self) -> None:
+        if self.dry_run or self.move_group is None:
+            return
+        raw_q = [float(v) for v in self.move_group.get_current_joint_values()[:6]]
+        wrapped_q = self._wrap_joints_to_pi(raw_q)
+        max_out = max(abs(a - b) for a, b in zip(raw_q, wrapped_q))
+        if max_out > 0.05:
+            # Obs.: /gazebo/set_model_configuration NAO resolve: o gazebo_ros_control
+            # (DefaultRobotHWSim::readSim) acumula juntas continuas com
+            # shortest_angular_distance, entao um teleporte de 2*pi e lido como delta 0
+            # e o valor publicado continua fora de [-pi, pi]. So o giro fisico zera o contador.
+            joint_names = list(self.move_group.get_active_joints()[:6])
+            rospy.logwarn(
+                f"[Unwind] Juntas fora de [-pi, pi]: raw={np.round(raw_q, 3)} -> "
+                f"desenrolando via FollowJointTrajectory para {np.round(wrapped_q, 3)}..."
+            )
+            self._unwind_via_trajectory(joint_names, raw_q, wrapped_q, max_out)
+
+        # Aguardar amortecimento residual do controlador antes de planejar
+        if self.robot_commander is not None:
+            t_wait = time.time()
+            while (time.time() - t_wait) < 0.8 and not rospy.is_shutdown():
+                st = self.robot_commander.get_current_state()
+                if st.joint_state.velocity:
+                    vmax = max(abs(float(v)) for v in st.joint_state.velocity[:6])
+                    if vmax < 0.05:
+                        break
+                rospy.sleep(0.05)
+
+    def _unwind_via_trajectory(
+        self, joint_names: Sequence[str], raw_q: Sequence[float], wrapped_q: Sequence[float], max_out: float
+    ) -> None:
+        """Fallback antigo: gira fisicamente as juntas ate [-pi, pi]."""
+        try:
+            import actionlib
+            from control_msgs.msg import FollowJointTrajectoryAction, FollowJointTrajectoryGoal
+            from trajectory_msgs.msg import JointTrajectoryPoint
+
+            client = actionlib.SimpleActionClient(
+                "/j2n6s300/effort_joint_trajectory_controller/follow_joint_trajectory",
+                FollowJointTrajectoryAction,
+            )
+            if client.wait_for_server(rospy.Duration(2.0)):
+                goal = FollowJointTrajectoryGoal()
+                goal.trajectory.joint_names = list(joint_names)
+                p0 = JointTrajectoryPoint()
+                p0.positions = list(raw_q)
+                p0.velocities = [0.0] * 6
+                p0.time_from_start = rospy.Duration(0.05)
+
+                # devagar e sem tolerancia de trajetoria: com 0.05 rad (yaml) o controlador
+                # abortava no meio do giro e o Home seguinte falhava com CONTROL_FAILED
+                dur = float(np.clip(max_out / 0.6, 3.0, 12.0))
+                p1 = JointTrajectoryPoint()
+                p1.positions = list(wrapped_q)
+                p1.velocities = [0.0] * 6
+                p1.time_from_start = rospy.Duration(dur)
+
+                goal.trajectory.points = [p0, p1]
+                from control_msgs.msg import JointTolerance
+                goal.path_tolerance = [JointTolerance(name=n, position=10.0) for n in joint_names]
+                goal.goal_time_tolerance = rospy.Duration(3.0)
+                client.send_goal_and_wait(goal, execute_timeout=rospy.Duration(dur + 5.0))
+                # espera o braco parar: o go() seguinte aborta se o estado inicial ainda oscila
+                last = np.asarray(self.move_group.get_current_joint_values()[:6], dtype=float)
+                t_end = rospy.get_time() + 4.0
+                while not rospy.is_shutdown() and rospy.get_time() < t_end:
+                    rospy.sleep(0.3)
+                    cur = np.asarray(self.move_group.get_current_joint_values()[:6], dtype=float)
+                    moved = float(np.max(np.abs(cur - last)))
+                    last = cur
+                    if moved < 0.003:
+                        break
+                rospy.loginfo(f"[Unwind] juntas apos desenrolar: {np.round(last, 3)}")
+        except Exception as exc:
+            rospy.logwarn(f"[Unwind] Falha no desenrolamento direto: {exc}")
+
+    def _max_joint_error(self, target_joints: Sequence[float]) -> float:
+        """Maior erro angular (rad) entre as 6 juntas atuais e o alvo."""
+        cur = np.asarray(self.move_group.get_current_joint_values()[:6], dtype=float)
+        d = cur - np.asarray(target_joints[:6], dtype=float)
+        return float(np.max(np.abs(np.arctan2(np.sin(d), np.cos(d)))))
+
+    def move_joints_safe(
+        self,
+        target_joints: Sequence[float],
+        label: str = "Joint Move",
+        attempts: int = 3,
+        tol_rad: float = 0.05,
+    ) -> bool:
         if self.dry_run or self.move_group is None:
             rospy.loginfo(f"[Dry-Run] {label} simulado em espaço de juntas.")
             return True
 
+        self._ensure_joints_within_pi_bounds()
         safe_joints = self._unwrap_and_clamp_joints(target_joints)
         rospy.loginfo(f"[{label}] Juntas alvo: {[round(float(v), 3) for v in safe_joints]}")
-        self.move_group.set_start_state_to_current_state()
-        self.move_group.set_joint_value_target(safe_joints)
-        ok = self.move_group.go(wait=True)
-        self.move_group.stop()
-        rospy.sleep(0.12)
-        return bool(ok)
+        # o controlador pode abortar (CONTROL_FAILED): confere a posicao real e replaneja
+        for attempt in range(1, attempts + 1):
+            self.move_group.set_start_state_to_current_state()
+            self.move_group.set_joint_value_target(safe_joints)
+            ok = bool(self.move_group.go(wait=True))
+            self.move_group.stop()
+            rospy.sleep(0.15)
+            if ok:
+                return True
+
+            rospy.sleep(0.5)  # deixa o braco assentar antes de medir
+            err = self._max_joint_error(safe_joints)
+            rospy.logwarn(
+                f"[{label}] go() falhou (tentativa {attempt}/{attempts}), "
+                f"erro max={np.degrees(err):.1f} graus."
+            )
+            if err <= tol_rad:
+                rospy.logwarn(f"[{label}] Braco ja esta no alvo; seguindo.")
+                return True
+        return False
 
     def go_to_home_ready_pose(self) -> bool:
         if self.dry_run or self.move_group is None:
             return True
+
+        HOME_Q = [-0.83, 3.01, 1.07, -0.38, 0.98, 0.50]
+        MIN_HOME_SIGMA = 0.08
 
         ws = self.workspace
         x_mid = 0.5 * (ws.x_min + ws.x_max)
@@ -1067,11 +1357,15 @@ class GazeboNBVRunner(NBVMelhorias):
 
         _, T_ee_cam = self.lookup_transforms()
         T_cam_ee = np.linalg.inv(T_ee_cam)
-        curr_q = list(self.move_group.get_current_joint_values())
+        curr_q_wrapped = self._wrap_joints_to_pi(self.move_group.get_current_joint_values())
 
         best_q_adj: Optional[List[float]] = None
         best_cost = float("inf")
         best_sigma = 0.0
+        # melhor candidato abaixo da meta (o TRAC-IK nao e deterministico: a melhor pose
+        # costuma ficar em ~0.080, ora acima, ora abaixo)
+        fallback_q: Optional[List[float]] = None
+        fallback_sigma = 0.0
 
         for roll_deg in np.arange(-180.0, 180.0, 15.0):
             rad = np.radians(roll_deg)
@@ -1085,20 +1379,40 @@ class GazeboNBVRunner(NBVMelhorias):
             pg.header.frame_id = self.base_frame
             pg.header.stamp = rospy.Time.now()
             pg.pose = matrix_to_ros_pose(T_ee)
-            ik_joints = self._solve_ik_fast(pg, seed_joints=curr_q)
-            if ik_joints is not None:
-                ok_anti, sigma_min, cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
-                if ok_anti and cost < best_cost:
+            for seed in (HOME_Q, curr_q_wrapped):
+                ik_joints = self._solve_ik_fast(pg, seed_joints=seed)
+                if ik_joints is None:
+                    continue
+                ok_anti, sigma_min, cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, HOME_Q)
+                if ok_anti and sigma_min >= MIN_HOME_SIGMA and cost < best_cost:
                     best_cost = cost
                     best_q_adj = [float(v) for v in q_adj]
                     best_sigma = sigma_min
+                elif ok_anti and sigma_min > fallback_sigma:
+                    fallback_sigma = float(sigma_min)
+                    fallback_q = [float(v) for v in q_adj]
 
-        if best_q_adj is not None:
-            rospy.loginfo(
-                f"\n==================== ETAPA 0: POSTURA HOME / READY ELEVADA (sigma_min={best_sigma:.3f}) ===================="
-            )
-            return self.move_joints_safe(best_q_adj, label="Home/Ready Pose")
-        return False
+        if best_q_adj is None:
+            sigma_home, _ = self.jacobian_metrics(HOME_Q)
+            if fallback_q is None or float(sigma_home) >= fallback_sigma:
+                fallback_q, fallback_sigma = list(HOME_Q), float(sigma_home)
+            if fallback_sigma >= self.sigma_soft:
+                rospy.logwarn(
+                    f"[Etapa 0] Nenhuma pose com sigma_min >= {MIN_HOME_SIGMA:.3f}; usando a melhor encontrada "
+                    f"(sigma_min={fallback_sigma:.3f} >= sigma_soft={self.sigma_soft:.3f})."
+                )
+                best_q_adj, best_sigma = fallback_q, fallback_sigma
+            else:
+                rospy.logerr(
+                    f"[Etapa 0] Nenhuma pose de Home com sigma_min >= sigma_soft={self.sigma_soft:.3f} "
+                    f"(melhor={fallback_sigma:.3f})."
+                )
+                return False
+
+        rospy.loginfo(
+            f"\n==================== ETAPA 0: POSTURA HOME / READY ELEVADA (sigma_min={best_sigma:.3f}) ===================="
+        )
+        return self.move_joints_safe(best_q_adj, label="Home/Ready Pose")
 
     def _move_to_guard_pose_with_preemption(
         self,
@@ -1227,7 +1541,9 @@ class GazeboNBVRunner(NBVMelhorias):
         cam_pos = T_base_cam[:3, 3].copy()
         R_locked = minimal_gaze_lock_rotation(T_base_cam[:3, :3], cam_pos, np.asarray(target_3d, dtype=np.float32))
 
-        curr_q = list(self.move_group.get_current_joint_values())
+        self._ensure_joints_within_pi_bounds()
+        curr_q = self._wrap_joints_to_pi(self.move_group.get_current_joint_values())
+        HOME_Q = [-0.83, 3.01, 1.07, -0.38, 0.98, 0.50]
         best_q_adj: Optional[List[float]] = None
         best_score = float("inf")
         best_roll = 0.0
@@ -1248,10 +1564,17 @@ class GazeboNBVRunner(NBVMelhorias):
             pose_goal.header.stamp = rospy.Time.now()
             pose_goal.pose = matrix_to_ros_pose(T_ee_cand)
 
-            ik_joints = self._solve_ik_fast(pose_goal, seed_joints=curr_q)
-            if ik_joints is not None:
+            for seed in (curr_q, HOME_Q):
+                ik_joints = self._solve_ik_fast(pose_goal, seed_joints=seed)
+                if ik_joints is None:
+                    continue
                 ok_anti, sigma_min, kin_cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
-                if ok_anti:
+                if (
+                    ok_anti
+                    and sigma_min >= 0.050
+                    and float(q_adj[1]) >= 1.8
+                    and np.max(np.abs(np.asarray(q_adj) - np.asarray(curr_q))) <= MAX_JOINT_STEP
+                ):
                     q_arr = np.asarray(q_adj, dtype=np.float32)
                     joint_comfort = float(np.sum(np.abs(q_arr[1:])))
                     score = 0.4 * joint_comfort + 0.6 * kin_cost
@@ -1260,6 +1583,7 @@ class GazeboNBVRunner(NBVMelhorias):
                         best_q_adj = [float(v) for v in q_adj]
                         best_roll = float(roll_deg)
                         best_sigma = sigma_min
+                    break
 
         if best_q_adj is not None:
             rospy.loginfo(
@@ -1299,6 +1623,7 @@ class GazeboNBVRunner(NBVMelhorias):
             T_cam_i[:3, :3] = R_i
             T_cam_i[:3, 3] = p_i
             T_ee_i = T_cam_i @ T_cam_ee
+            # mesma compensacao de -90 graus em Z usada em _solve_ik_fast
             waypoints.append(compensate_ik_pose(matrix_to_ros_pose(T_ee_i)))
 
         rospy.loginfo(
@@ -1306,6 +1631,7 @@ class GazeboNBVRunner(NBVMelhorias):
             f"({goal_pt[0]:.3f}, {goal_pt[1]:.3f}, {goal_pt[2]:.3f})..."
         )
 
+        self._ensure_joints_within_pi_bounds()
         self.move_group.set_start_state_to_current_state()
         try:
             plan, fraction = self.move_group.compute_cartesian_path(waypoints, 0.015, True)
@@ -1313,6 +1639,7 @@ class GazeboNBVRunner(NBVMelhorias):
             plan, fraction = self.move_group.compute_cartesian_path(waypoints, 0.015, 0.0)
         rospy.loginfo(f"[{label}] Fração cartesiana com olhar travado: {fraction * 100:.1f}%")
 
+        executed = False
         if fraction >= 0.30 and len(plan.joint_trajectory.points) > 1:
             try:
                 plan = self.move_group.retime_trajectory(
@@ -1323,12 +1650,13 @@ class GazeboNBVRunner(NBVMelhorias):
                 )
             except Exception:
                 pass
-            self.move_group.execute(plan, wait=True)
+            executed = bool(self.move_group.execute(plan, wait=True))
             self.move_group.stop()
             rospy.sleep(0.12)
 
-        if fraction >= 0.90:
-            return True
+        # se a execucao cartesiana abortou, cai no fallback em espaco de juntas
+        if fraction >= 0.90 and (executed or fallback_joints is None):
+            return executed
 
         if fallback_joints is not None:
             rospy.loginfo(f"[{label}] Completando trecho final via q_ajustado pré-validado...")
@@ -1352,9 +1680,11 @@ class GazeboNBVRunner(NBVMelhorias):
                 label="Gaze-Locked Approach",
             )
 
+        self._ensure_joints_within_pi_bounds()
         _, T_ee_cam = self.lookup_transforms()
         T_cam_ee = np.linalg.inv(T_ee_cam)
-        curr_q = list(self.move_group.get_current_joint_values())
+        curr_q = self._wrap_joints_to_pi(self.move_group.get_current_joint_values())
+        HOME_Q = [-0.83, 3.01, 1.07, -0.38, 0.98, 0.50]
 
         to_base = np.array([-float(tgt[0]), -float(tgt[1])], dtype=float)
         front_az = float(np.arctan2(to_base[1], to_base[0])) if np.linalg.norm(to_base) > 1e-4 else 0.0
@@ -1364,11 +1694,23 @@ class GazeboNBVRunner(NBVMelhorias):
         best_score = float("inf")
         best_desc = ""
 
-        for dist in (0.32, 0.36, 0.28):
-            for el_deg in (50.0, 62.0, 40.0):
+        n_geom_skip = 0
+        n_ik_fail = 0
+        n_anti_fail = 0
+        n_ok = 0
+        n_jump = 0
+
+        T_bc, _ = self.lookup_transforms()
+        ray = tgt - T_bc[:3, 3]
+        cos_err = float(np.clip(np.dot(T_bc[:3, 2], ray / np.linalg.norm(ray)), -1.0, 1.0))
+        rospy.loginfo("[Diag] erro de apontamento da camera apos gaze lock: %.1f graus", np.degrees(np.arccos(cos_err)))
+
+        # com TRAC-IK a aproximacao pode chegar mais perto (o limite de ~0.44 m era do IKFast)
+        for dist in (0.38, 0.42, 0.48):
+            for el_deg in (56.0, 48.0, 65.0, 40.0):
                 el_rad = np.radians(el_deg)
                 horiz = dist * float(np.cos(el_rad))
-                for az_off in (0.0, 25.0, -25.0, 50.0, -50.0):
+                for az_off in (0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0):
                     az = front_az + np.radians(az_off)
                     cam_pos = np.array(
                         [
@@ -1379,11 +1721,12 @@ class GazeboNBVRunner(NBVMelhorias):
                         dtype=np.float32,
                     )
                     r_xy = float(np.hypot(cam_pos[0], cam_pos[1]))
-                    if not (0.18 <= r_xy <= 0.78) or cam_pos[2] < 0.20:
+                    if not (0.18 <= r_xy <= 0.78) or cam_pos[2] < 0.24:
+                        n_geom_skip += 1
                         continue
 
                     T_look = look_at_pose_base(cam_pos, tgt)
-                    for roll_deg in (0.0, -30.0, 30.0, -60.0, 60.0, -90.0, 90.0):
+                    for roll_deg in np.arange(-180.0, 180.0, 15.0):
                         rad = np.radians(roll_deg)
                         c, s = float(np.cos(rad)), float(np.sin(rad))
                         R_z = np.array(
@@ -1391,26 +1734,46 @@ class GazeboNBVRunner(NBVMelhorias):
                             dtype=np.float32,
                         )
                         T_ee = (T_look @ R_z) @ T_cam_ee
+                        if float(T_ee[2, 3]) < float(tgt[2]) + 0.11:
+                            n_geom_skip += 1
+                            continue
+
                         pg = PoseStamped()
                         pg.header.frame_id = self.base_frame
                         pg.header.stamp = rospy.Time.now()
                         pg.pose = matrix_to_ros_pose(T_ee)
 
-                        ik_joints = self._solve_ik_fast(pg, seed_joints=curr_q)
+                        ik_joints = None
+                        for seed in (curr_q, HOME_Q):
+                            ik_joints = self._solve_ik_fast(pg, seed_joints=seed)
+                            if ik_joints is not None:
+                                break
                         if ik_joints is None:
+                            n_ik_fail += 1
                             continue
                         ok_anti, sigma_min, kin_cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
-                        if not ok_anti:
+                        if not ok_anti or sigma_min < 0.050 or float(q_adj[1]) < 1.8:
+                            n_anti_fail += 1
                             continue
 
-                        score = kin_cost + 0.015 * abs(roll_deg) + 0.5 * abs(az_off) / 25.0
+                        if np.max(np.abs(np.asarray(q_adj) - np.asarray(curr_q))) > MAX_JOINT_STEP:
+                            n_jump += 1
+                            continue
+
+                        n_ok += 1
+                        score = kin_cost + 0.002 * abs(roll_deg) + 0.4 * abs(az_off) / 25.0
                         if score < best_score:
                             best_score = score
                             best_q_adj = [float(v) for v in q_adj]
                             best_cam_pos = cam_pos
                             best_desc = f"d={dist:.2f}m, elev={el_deg:.0f}°, az_off={az_off:+.0f}°, roll={roll_deg:+.0f}°, sigma={sigma_min:.3f}"
-                if best_q_adj is not None and dist == 0.32:
-                    break
+
+            if best_q_adj is not None:  # fica na menor distancia viavel
+                break
+
+        rospy.loginfo(
+            f"[Approach Search] validas={n_ok} | geom_skip={n_geom_skip} | ik_fail={n_ik_fail} | anti_fail={n_anti_fail} | jump_fail={n_jump}"
+        )
 
         if best_q_adj is None or best_cam_pos is None:
             rospy.logerr("[Approach] Nenhuma pose de aproximação viável encontrada pelo IK/SVD.")
@@ -1437,7 +1800,8 @@ class GazeboNBVRunner(NBVMelhorias):
         front_az = float(np.arctan2(to_base_xy[1], to_base_xy[0])) if norm_xy > 1e-4 else 0.0
 
         out: List[ViewCand] = []
-        for el_deg in (35.0, 50.0):
+        # janela alcancavel do punho+camera (diag_ik): el = 40..56 graus
+        for el_deg in (40.0, 48.0, 56.0):
             el_rad = np.radians(el_deg)
             for az_off in (-45.0, -22.5, 0.0, 22.5, 45.0):
                 az_rad = front_az + np.radians(az_off)
@@ -1466,22 +1830,50 @@ class GazeboNBVRunner(NBVMelhorias):
             return []
 
         tgt = np.asarray(target_3d, dtype=float)
-        rolls_nbv = (0.0, -30.0, 30.0, -60.0, 60.0, -90.0, 90.0)
+        rolls_nbv = (-135.0, -150.0, -120.0, 180.0, 150.0, 120.0, -90.0, 90.0, -60.0, 60.0, -30.0, 30.0, 0.0)
         raw_cands = self._fallback_frontal_hemisphere_viewcands(
-            tgt, dists=(0.28, 0.34), roll_offsets_deg=rolls_nbv
+            tgt, dists=NBV_DISTS, roll_offsets_deg=rolls_nbv
         )
         mode_tag = "NBV_Vista"
-        if label_normal is not None and float(np.linalg.norm(label_normal)) > 1e-4:
-            cone_cands = self.generate_cone_candidates(
-                target_3d=tgt,
-                label_normal=label_normal,
-                dists=(0.28, 0.34),
-                thetas_deg=(20.0, 40.0, 55.0),
-                n_phi=8,
-                roll_offsets_deg=rolls_nbv,
-            )
+        n_lab = None if label_normal is None else np.asarray(label_normal, dtype=float)
+        if n_lab is not None and float(np.linalg.norm(n_lab)) > 1e-4:
+            n_lab = n_lab / float(np.linalg.norm(n_lab))
+            if abs(float(n_lab[2])) > 0.7:
+                # A normal estimada e a da tampa. O rotulo pode estar nela (caixa deitada)
+                # ou numa face LATERAL (caixa em pe): orbita a tampa e tambem normais
+                # horizontais a cada 45 graus, comecando pela face voltada para a base.
+                front_az = float(np.arctan2(-tgt[1], -tgt[0]))
+                cone_cands = self.generate_cone_candidates(
+                    target_3d=tgt,
+                    label_normal=n_lab,
+                    dists=NBV_DISTS,
+                    thetas_deg=(0.0, 15.0, 30.0, 45.0),
+                    n_phi=8,
+                    roll_offsets_deg=rolls_nbv,
+                )
+                for k in range(8):
+                    az = front_az + np.radians(45.0 * k)
+                    n_side = np.array([np.cos(az), np.sin(az), 0.0])
+                    cone_cands += self.generate_cone_candidates(
+                        target_3d=tgt,
+                        label_normal=n_side,
+                        dists=NBV_DISTS,
+                        thetas_deg=(0.0, 20.0, 35.0, 50.0),
+                        n_phi=8,
+                        roll_offsets_deg=rolls_nbv,
+                    )
+                mode_tag = "ConeTampa+Lateral"
+            else:
+                cone_cands = self.generate_cone_candidates(
+                    target_3d=tgt,
+                    label_normal=n_lab,
+                    dists=NBV_DISTS,
+                    thetas_deg=(20.0, 35.0, 50.0, 60.0, 70.0),
+                    n_phi=8,
+                    roll_offsets_deg=rolls_nbv,
+                )
+                mode_tag = "ConeNormal"
             raw_cands = cone_cands + raw_cands
-            mode_tag = "ConeNormal"
 
         visited_rays: List[np.ndarray] = []
         for p_vis in visited_cam_positions:
@@ -1490,14 +1882,32 @@ class GazeboNBVRunner(NBVMelhorias):
             if nv > 1e-4:
                 visited_rays.append(v / nv)
 
-        pre_scored: List[Tuple[float, ViewCand]] = []
+        _, T_ee_cam = self.lookup_transforms()
+        T_cam_ee = np.linalg.inv(T_ee_cam)
+
+        # Pre-filtro geometrico + estratificacao por (theta_bin, dist_bin) antes do IK
+        strata: dict = {}
+        n_rbase = n_low = n_visited = n_ee_geom = 0
         for c in raw_cands:
             r_base = float(np.hypot(c.cam_pos[0], c.cam_pos[1]))
             if not (0.18 <= r_base <= 0.78):
+                n_rbase += 1
                 continue
-            if float(c.cam_pos[2]) < self.workspace.z_min + 0.14:
+            if float(c.cam_pos[2]) < max(self.workspace.z_min + 0.14, float(tgt[2]) + NBV_MIN_DZ):
+                n_low += 1
                 continue
             if any(float(np.linalg.norm(c.cam_pos - np.asarray(pv, float))) < 0.055 for pv in visited_cam_positions):
+                n_visited += 1
+                continue
+
+            T_cam_pre = quat_to_matrix_4x4(
+                float(c.cam_pos[0]), float(c.cam_pos[1]), float(c.cam_pos[2]),
+                float(c.quat[0]), float(c.quat[1]), float(c.quat[2]), float(c.quat[3]),
+            )
+            T_ee_pre = T_cam_pre @ T_cam_ee
+            r_ee = float(np.hypot(T_ee_pre[0, 3], T_ee_pre[1, 3]))
+            if float(T_ee_pre[2, 3]) < float(tgt[2]) + 0.11 or not (0.12 <= r_ee <= 0.62):
+                n_ee_geom += 1
                 continue
 
             ray = np.asarray(c.cam_pos, float) - tgt
@@ -1508,17 +1918,35 @@ class GazeboNBVRunner(NBVMelhorias):
             )
             novelty = 1.0 - np.exp(-min_sep / 0.35)
             prior_info = self.ocr_prior(c.theta_deg, c.dist) * (0.5 + 0.5 * novelty)
-            pre_scored.append((prior_info, c))
+            bin_key = (int(round(c.theta_deg / 15.0)), int(round(c.dist * 20.0)))
+            strata.setdefault(bin_key, []).append((prior_info, c))
 
-        pre_scored.sort(key=lambda item: item[0], reverse=True)
-        top_10 = [c for _, c in pre_scored[:24]]
+        for b_list in strata.values():
+            b_list.sort(key=lambda item: item[0], reverse=True)
 
-        _, T_ee_cam = self.lookup_transforms()
-        T_cam_ee = np.linalg.inv(T_ee_cam)
-        curr_q = list(self.move_group.get_current_joint_values())
+        stratified_cands: List[ViewCand] = []
+        bin_keys = sorted(strata.keys())
+        idx_in_bin = 0
+        while len(stratified_cands) < 110:
+            added = False
+            for bk in bin_keys:
+                if idx_in_bin < len(strata[bk]):
+                    stratified_cands.append(strata[bk][idx_in_bin][1])
+                    added = True
+                    if len(stratified_cands) >= 110:
+                        break
+            if not added:
+                break
+            idx_in_bin += 1
+
+        curr_q = self._wrap_joints_to_pi(self.move_group.get_current_joint_values())
+        HOME_Q = [-0.83, 3.01, 1.07, -0.38, 0.98, 0.50]
 
         evaluated: List[NBVViewCandidate] = []
-        for c in top_10:
+        n_ik = n_anti = n_jump = 0
+        for c in stratified_cands:
+            if len(evaluated) >= 10:
+                break
             T_cam = quat_to_matrix_4x4(
                 float(c.cam_pos[0]), float(c.cam_pos[1]), float(c.cam_pos[2]),
                 float(c.quat[0]), float(c.quat[1]), float(c.quat[2]), float(c.quat[3]),
@@ -1530,12 +1958,21 @@ class GazeboNBVRunner(NBVMelhorias):
             pg.header.stamp = rospy.Time.now()
             pg.pose = matrix_to_ros_pose(T_ee)
 
-            ik_joints = self._solve_ik_fast(pg, seed_joints=curr_q)
+            ik_joints = None
+            for seed in (curr_q, HOME_Q):
+                ik_joints = self._solve_ik_fast(pg, seed_joints=seed)
+                if ik_joints is not None:
+                    break
             if ik_joints is None:
+                n_ik += 1
                 continue
 
             ok_anti, sigma_min, kin_cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
             if not ok_anti:
+                n_anti += 1
+                continue
+            if np.max(np.abs(np.asarray(q_adj) - np.asarray(curr_q))) > NBV_MAX_JOINT_STEP:
+                n_jump += 1
                 continue
 
             utility = float(self.score_candidate(c, tgt, sigma_min, kin_cost, visited_rays))
@@ -1553,6 +1990,12 @@ class GazeboNBVRunner(NBVMelhorias):
                 )
             )
 
+        rospy.loginfo(
+            f"[NBV Search] brutos={len(raw_cands)} | r_base={n_rbase} | z_baixo={n_low} | visitada={n_visited} | "
+            f"ee_geom={n_ee_geom} | testados_IK={len(stratified_cands)} -> ik_fail={n_ik} | "
+            f"anti_fail={n_anti} | jump_fail={n_jump} | validas={len(evaluated)} "
+            f"(alvo r_xy={float(np.hypot(tgt[0], tgt[1])):.3f} m)"
+        )
         evaluated.sort(key=lambda item: item.utility, reverse=True)
         return evaluated
 
@@ -1608,7 +2051,8 @@ class GazeboNBVRunner(NBVMelhorias):
                 break
 
             best_view = candidates[0]
-            if not self.should_switch_view(best_view.utility, current_utility):
+            # sem nenhuma leitura de OCR, ficar parado nao resolve: a histerese so vale depois de ler algo
+            if self.best_episode_ocr_conf > 0.0 and not self.should_switch_view(best_view.utility, current_utility):
                 rospy.loginfo(
                     f"[NBV Histerese] Melhor candidata {best_view.name} (U={best_view.utility:.3f}) "
                     f"não supera vista atual (U={current_utility:.3f}) + margem ({self.switch_margin:.2f}). Encerrando."
@@ -1663,33 +2107,78 @@ class GazeboNBVRunner(NBVMelhorias):
 
         return curr_target, latest_decision
 
-    def move_ee_topdown(self, pos: Sequence[float], label: str = "EE TopDown") -> bool:
-        if self.dry_run or self.move_group is None:
-            rospy.loginfo(
-                f"[Dry-Run] [{label}] Alvo EE em {self.base_frame}: "
-                f"xyz=({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
-            )
-            return True
-        if self.ik_srv is None:
-            rospy.logerr(f"[{label}] /compute_ik indisponivel; nao ha como resolver a pega.")
-            return False
+    def _solve_6dof_grasp_ik(
+        self,
+        pos: Sequence[float],
+        max_tilt_deg: float = 55.0,
+        min_tilt_deg: float = 0.0,
+        prefer: Optional[Tuple[float, str, float]] = None,
+        avoid_collisions: bool = True,
+        pinch_axis_world: Optional[np.ndarray] = None,
+        max_pinch_misalign_deg: float = 25.0,
+    ) -> Optional[Tuple[float, List[float], float, str, float, np.ndarray]]:
+        """Busca orientacao 6-DOF da garra em `pos`, do menor tilt (vertical) ao maior.
+
+        tilt e o angulo entre o eixo de aproximacao (z_ee) e a vertical para baixo:
+        0 = pega por cima, 90 = pega lateral horizontal. Na altura da bancada o
+        punho do Jaco so alcanca o alvo com tilt >= 65 graus (pega inclinada).
+        `prefer=(tilt, modo, yaw)` tenta primeiro essa orientacao exata, para manter
+        a mesma orientacao entre pre-pega, descida e elevacao (sem virar o punho).
+        """
+        if self.ik_srv is None or self.move_group is None:
+            return None
 
         from scipy.spatial.transform import Rotation as Rot
 
-        curr_q = list(self.move_group.get_current_joint_values())
-        yaws = (0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0)
-        tilts_deg = (0.0, 5.0, 10.0, 15.0, 20.0, 25.0)
-        phi = float(np.arctan2(pos[1], pos[0]))
-        tang = np.array([-np.sin(phi), np.cos(phi), 0.0])  # eixo tangencial na base
+        curr_q = self._wrap_joints_to_pi(self.move_group.get_current_joint_values())
+        HOME_Q = [-0.83, 3.01, 1.07, -0.38, 0.98, 0.50]
 
-        best = None  # (cost, q_adj, tilt, sign, yaw)
+        # passo de 30 graus: com solver numerico cada falha custa o timeout inteiro (0.05 s)
+        yaws = tuple(float(y) for y in range(-180, 180, 30))
+        tilts_deg = tuple(float(t) for t in np.arange(min_tilt_deg, max_tilt_deg + 0.1, 5.0))
+        phi = float(np.arctan2(pos[1], pos[0]))
+        rad_out = np.array([np.cos(phi), np.sin(phi), 0.0])
+        tang = np.array([-np.sin(phi), np.cos(phi), 0.0])
+
+        # Eixos de inclinacao: radial p/ fora (punho recuado p/ base), radial p/ dentro, tangencial +/-
+        tilt_modes = (
+            ("rad_fora", tang, 1.0),
+            ("rad_dentro", tang, -1.0),
+            ("tang_pos", rad_out, 1.0),
+            ("tang_neg", rad_out, -1.0),
+        )
+
+        best = None  # (score, q_adj, tilt, mode_name, yaw, z_axis_world)
+        n_ik_fail = 0
+        n_filtro = 0
+        closing_ee = self._gripper_closing_axis_ee() if pinch_axis_world is not None else None
+        cos_pinch = float(np.cos(np.radians(max_pinch_misalign_deg)))
+        n_pinch_skip = 0
+        mode_axes = {"vertical": (tang, 0.0)}
+        mode_axes.update({m: (ax, sg) for m, ax, sg in tilt_modes})
+
+        # Passo 0: orientacao preferida (continuidade entre pre-pega / pega / elevacao)
+        search: List[Tuple[float, Tuple[Tuple[str, np.ndarray, float], ...], Tuple[float, ...]]] = []
+        if prefer is not None and prefer[1] in mode_axes:
+            ax, sg = mode_axes[prefer[1]]
+            search.append((float(prefer[0]), ((prefer[1], ax, sg),), (float(prefer[2]),)))
         for tilt in tilts_deg:
-            signs = (1.0,) if tilt == 0.0 else (1.0, -1.0)
-            for sign in signs:
-                for yaw in yaws:
-                    q_top = top_down_quaternion_xyzw(yaw)
-                    R = Rot.from_rotvec(np.radians(sign * tilt) * tang) * Rot.from_quat(q_top)
-                    quat = R.as_quat()
+            modes = (("vertical", tang, 0.0),) if tilt == 0.0 else tilt_modes
+            search.append((tilt, modes, yaws))
+
+        for tilt, modes, yaw_list in search:
+            for mode_name, rot_axis, sign in modes:
+                R_tilt = Rot.from_rotvec(np.radians(sign * tilt) * rot_axis)
+                for yaw in yaw_list:
+                    R_total = R_tilt * Rot.from_quat(top_down_quaternion_xyzw(yaw))
+                    quat = R_total.as_quat()
+                    z_axis_world = R_total.apply([0.0, 0.0, 1.0])
+                    if closing_ee is not None:
+                        c_w = R_total.apply(closing_ee)[:2]
+                        nc = float(np.linalg.norm(c_w))
+                        if nc < 0.3 or abs(float(np.dot(c_w / nc, pinch_axis_world[:2]))) < cos_pinch:
+                            n_pinch_skip += 1
+                            continue
 
                     pose_goal = PoseStamped()
                     pose_goal.header.frame_id = self.base_frame
@@ -1702,36 +2191,377 @@ class GazeboNBVRunner(NBVMelhorias):
                     pose_goal.pose.orientation.z = float(quat[2])
                     pose_goal.pose.orientation.w = float(quat[3])
 
-                    ik_joints = self._solve_ik_fast(pose_goal, seed_joints=curr_q)
-                    if ik_joints is None:
-                        continue
-                    ok, _, cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
-                    if ok and (best is None or cost < best[0]):
-                        best = (cost, [float(v) for v in q_adj], tilt, sign, yaw)
+                    for seed in (curr_q, HOME_Q):
+                        ik_joints = self._solve_ik_fast(
+                            pose_goal, seed_joints=seed, avoid_collisions=avoid_collisions
+                        )
+                        if ik_joints is None:
+                            n_ik_fail += 1
+                            continue
+                        ok, sigma_min, cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
+                        if ok:
+                            score = cost - 25.0 * sigma_min
+                            if best is None or score < best[0]:
+                                best = (score, [float(v) for v in q_adj], tilt, mode_name, yaw, z_axis_world,
+                                        np.asarray(quat, dtype=float))
+                            break
+                        n_filtro += 1
             if best is not None:
-                break  # menor inclinacao que funcionou; nao procura inclinacoes maiores
-
+                break
         if best is None:
-            rospy.logerr(
-                f"[{label}] Nenhuma orientacao com tilt <= 25 graus alcanca "
+            rospy.logwarn(
+                f"[Grasp IK] xyz={np.round(pos, 3)} tilt=[{min_tilt_deg:.0f},{max_tilt_deg:.0f}]: sem solucao. "
+                f"ik_fail={n_ik_fail} | rejeitadas_anti_contorcao={n_filtro} | fora_do_eixo_de_pinca={n_pinch_skip}"
+            )
+        return best
+
+    def _gripper_closing_axis_ee(self) -> Optional[np.ndarray]:
+        """Direcao de fechamento dos dedos no frame do efetuador, medida pelo TF:
+        do dedo 1 ate o ponto medio dos dedos 2 e 3 (os dois do mesmo lado)."""
+        cached = getattr(self, "_closing_axis_ee", None)
+        if cached is not None:
+            return cached
+        try:
+            ee = self.move_group.get_end_effector_link()
+            tips = []
+            for i in (1, 2, 3):
+                t = self.tf_buffer.lookup_transform(
+                    ee, f"j2n6s300_link_finger_tip_{i}", rospy.Time(0), rospy.Duration(1.0)
+                ).transform.translation
+                tips.append(np.array([t.x, t.y, t.z], dtype=float))
+            axis = 0.5 * (tips[1] + tips[2]) - tips[0]
+            axis[2] = 0.0  # so a componente perpendicular ao eixo de aproximacao (z_ee)
+            n = float(np.linalg.norm(axis))
+            if n < 1e-3:
+                return None
+            self._closing_axis_ee = axis / n
+            rospy.loginfo(f"[Grasp] Eixo de fechamento dos dedos (frame EE): {np.round(self._closing_axis_ee, 3)}")
+            return self._closing_axis_ee
+        except Exception as exc:
+            rospy.logwarn(f"[Grasp] Nao foi possivel medir o eixo dos dedos pelo TF: {exc}")
+            return None
+
+    def _box_pinch_axis_world(self) -> Optional[np.ndarray]:
+        """Eixo horizontal MENOR da caixa (frame da base): os dedos devem fechar ao longo dele."""
+        pca = getattr(self, "_pinch_axis_pca", None)
+        if pca is not None:
+            rospy.loginfo(
+                f"[Grasp] Eixo menor da tampa (PCA): {np.round(pca, 2)} "
+                f"(razao maior/menor={getattr(self, '_pinch_axis_ratio', 0.0):.2f})"
+            )
+            return pca
+        size = getattr(self, "estimated_box_size", None)
+        if size is None or len(size) < 2:
+            return None
+        sx, sy = float(size[0]), float(size[1])
+        if abs(sx - sy) < 0.015:  # quase quadrada: qualquer eixo serve
+            return None
+        return np.array([1.0, 0.0, 0.0]) if sx < sy else np.array([0.0, 1.0, 0.0])
+
+    def _solve_grasp_ik_banded(
+        self,
+        pos: Sequence[float],
+        prefer: Optional[Tuple[float, str, float]] = None,
+    ) -> Optional[Tuple[float, List[float], float, str, float, np.ndarray]]:
+        """Pega por cima/pouco inclinada (0..60 graus) primeiro; inclinada/lateral (65..95) como fallback.
+        Na escolha inicial (sem `prefer`) exige os dedos fechando no lado menor da caixa."""
+        pinch = self._box_pinch_axis_world() if prefer is None else None
+        attempts = [pinch, None] if pinch is not None else [None]
+        for pinch_axis in attempts:
+            best = self._solve_6dof_grasp_ik(
+                pos, min_tilt_deg=GRASP_TILT_PRIMARY[0], max_tilt_deg=GRASP_TILT_PRIMARY[1],
+                prefer=prefer, pinch_axis_world=pinch_axis,
+            )
+            if best is None:
+                best = self._solve_6dof_grasp_ik(
+                    pos, min_tilt_deg=GRASP_TILT_FALLBACK[0], max_tilt_deg=GRASP_TILT_FALLBACK[1],
+                    pinch_axis_world=pinch_axis,
+                )
+            if best is not None:
+                if pinch_axis is None and pinch is not None:
+                    rospy.logwarn("[Grasp] Sem IK com os dedos no lado menor da caixa; usando orientacao livre.")
+                return best
+        return None
+
+    def _solve_grasp_ik_without_box(self, pos: Sequence[float], cxyz: Sequence[float]):
+        """O ponto de pega fica DENTRO da caixa: com ela na PlanningScene todo IK colide.
+        Remove a caixa so durante a busca (mesa e demais obstaculos continuam valendo)."""
+        removed = False
+        if not self.dry_run and self.scene is not None:
+            self.scene.remove_world_object(self.moveit_box_id)
+            rospy.sleep(0.10)
+            removed = True
+        try:
+            return self._solve_grasp_ik_banded(pos)
+        finally:
+            if removed:
+                self.sync_target_box_in_moveit(list(cxyz), self.estimated_box_size)
+
+    def move_ee_topdown(
+        self,
+        pos: Sequence[float],
+        label: str = "EE TopDown",
+        prefer: Optional[Tuple[float, str, float]] = None,
+    ) -> bool:
+        if self.dry_run or self.move_group is None:
+            rospy.loginfo(
+                f"[Dry-Run] [{label}] Alvo EE em {self.base_frame}: "
                 f"xyz=({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
+            )
+            return True
+        if self.ik_srv is None:
+            rospy.logerr(f"[{label}] /compute_ik indisponivel; nao ha como resolver a pega.")
+            return False
+
+        best = self._solve_grasp_ik_banded(pos, prefer=prefer)
+        if best is None:
+            r_xy = float(np.hypot(pos[0], pos[1]))
+            rospy.logerr(
+                f"[{label}] Nenhuma orientacao 6-DOF (tilt 0..{GRASP_TILT_FALLBACK[1]:.0f} graus) alcanca "
+                f"xyz=({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f}) (r_xy={r_xy:.3f}m). "
+                f"Se persistir, aproxime a caixa para r_xy <= 0.45m."
             )
             return False
 
         rospy.loginfo(
-            f"[{label}] tilt={best[2]:.0f} graus (lado {best[3]:+.0f}), "
-            f"yaw={best[4]:+.0f} graus, custo={best[0]:.2f} -> "
+            f"[{label}] tilt={best[2]:.0f} graus ({best[3]}), "
+            f"yaw={best[4]:+.0f} graus, score={best[0]:.2f} -> "
             f"xyz=({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
         )
         return self.move_joints_safe(best[1], label=label)
 
-    def set_gripper(self, open_gripper: bool) -> bool:
+    def _grasp_ee_z_for_fingertips(self, cz: float, z_axis_world: np.ndarray) -> Optional[float]:
+        """Altura do efetuador na pega vertical, pela geometria real dos dedos (URDF + malhas).
+
+        FK dos dedos (frame do EE, h = altura acima do EE), garra aberta -> fechada:
+          q=0.0: junta do meio h=+2.1 r=6.8 | PONTA h=-0.1 r=10.5
+          q=0.6: junta do meio h=+0.5 r=4.8 | PONTA h=-3.5 r=6.7
+          q=0.9: junta do meio h=+0.2 r=3.6 | PONTA h=-4.2 r=4.2
+        O segmento distal aponta para FORA e para BAIXO: ao fechar, a ponta desce ate 4.2 cm
+        abaixo do EE. Com o EE perto da mesa as pontas batiam na mesa e travavam em ~0 rad.
+        No contato com a face (q~0.75) a junta do meio fica ~no nivel do EE: o EE precisa
+        ficar acima da tampa (senao o segmento proximal bate na borda de cima).
+        """
+        sz = float(self.estimated_box_size[2])
+        top = cz + 0.5 * sz
+        top_pts = getattr(self, "_box_top_z_est", None)
+        if top_pts is not None and top_pts > cz + 0.08:  # fundo da ROI (parede/impressora), nao a tampa
+            rospy.logwarn(f"[Grasp] Tampa medida nos pontos z={top_pts:.3f} implausivel; ignorando.")
+            top_pts = None
+        if top_pts is not None and abs(top_pts - top) > 0.005:
+            rospy.loginfo(
+                f"[Grasp] Tampa medida nos pontos z={top_pts:.3f} (centroide+meia-altura dava {top:.3f}); "
+                f"usando a maior"
+            )
+            top = max(top, float(top_pts))
+        bottom = cz - 0.5 * sz  # = superficie da mesa
+        ee_z = max(top + GRASP_EE_ABOVE_TOP, bottom + FINGERTIP_SWEEP_DROP + GRASP_TABLE_CLEARANCE)
+        if abs(float(z_axis_world[2])) < 0.9:
+            rospy.logwarn("[Grasp] Pega inclinada: regra de altura calibrada para pega vertical.")
+        rospy.loginfo(
+            f"[Grasp] Altura da pega: EE em z={ee_z:.3f} (tampa z={top:.3f}, mesa z={bottom:.3f}) -> "
+            f"pontas descem ate z~{ee_z - FINGERTIP_SWEEP_DROP:.3f} ao fechar e tocam a face lateral "
+            f"em z~{ee_z - 0.039:.3f}"
+        )
+        return float(ee_z)
+
+    def _log_fingertips_vs_box(self, center: Sequence[float], when: str) -> None:
+        """Diagnostico da pega: onde estao as pontas dos dedos em relacao a caixa estimada."""
+        try:
+            c = np.asarray(center, dtype=float)
+            sx, sy, sz = [float(v) for v in self.estimated_box_size]
+            parts = []
+            for i in (1, 2, 3):
+                t = self.tf_buffer.lookup_transform(
+                    self.base_frame, f"j2n6s300_link_finger_tip_{i}", rospy.Time(0), rospy.Duration(1.0)
+                ).transform.translation
+                d = np.array([t.x, t.y, t.z]) - c
+                parts.append(f"tip{i}: dxy={np.hypot(d[0], d[1]) * 100:.1f}cm dz={d[2] * 100:+.1f}cm")
+            rospy.loginfo(
+                f"[Grasp Diag] {when} | caixa: centro z={c[2]:.3f}, topo z={c[2] + sz / 2:.3f}, "
+                f"meia-largura ~{min(sx, sy) * 50:.1f}cm | " + " | ".join(parts)
+            )
+        except Exception as exc:
+            rospy.logwarn(f"[Grasp Diag] TF dos dedos indisponivel: {exc}")
+
+    def _fingers_holding_object(self) -> Tuple[bool, float]:
+        """Dedos parados no meio do curso = travados pela caixa. ~0.2 = nao fecharam
+        (bloqueados em cima da caixa); ~1.2 = fecharam no vazio."""
+        if self.dry_run or self.gripper_group is None:
+            return True, 0.0
+        vals = list(self.gripper_group.get_current_joint_values())
+        mean_f = float(sum(vals) / max(len(vals), 1))
+        return FINGER_HOLD_RANGE[0] <= mean_f <= FINGER_HOLD_RANGE[1], mean_f
+
+    def _set_gripper_direct(
+        self, open_gripper: bool, named_target: str, squeeze: bool = False, wide: bool = False
+    ) -> Optional[bool]:
+        """Comanda os dedos direto no controlador de trajetoria (sem MoveIt).
+
+        Pelo MoveIt, o monitor de duracao aborta (TIMED_OUT) porque os dedos do Gazebo
+        sao mais lentos que a trajetoria planejada, e o stop() cancela o movimento.
+        Ao FECHAR, o alvo fica ativo (goal_time_tolerance longo): o controlador continua
+        empurrando os dedos contra a caixa durante a elevacao, em vez de 'segurar' na
+        posicao de contato com forca ~zero. Retorna None se o controlador nao existir.
+        """
+        try:
+            import actionlib
+            from control_msgs.msg import FollowJointTrajectoryAction, FollowJointTrajectoryGoal
+            from trajectory_msgs.msg import JointTrajectoryPoint
+
+            client = getattr(self, "_finger_client", None)
+            if client is None:
+                client = actionlib.SimpleActionClient(
+                    "/j2n6s300/effort_finger_trajectory_controller/follow_joint_trajectory",
+                    FollowJointTrajectoryAction,
+                )
+                if not client.wait_for_server(rospy.Duration(2.0)):
+                    rospy.logwarn("[Grasp] effort_finger_trajectory_controller indisponivel; usando MoveIt.")
+                    self._finger_client = False
+                    return None
+                self._finger_client = client
+            elif client is False:
+                return None
+
+            names = list(self.gripper_group.get_active_joints())
+            target = self.gripper_group.get_named_target_values(named_target)
+            goal_pos = [float(target[n]) for n in names]
+            if open_gripper and wide:
+                # abertura maxima (limite inferior das juntas dos dedos): com 'Open' (~0.2 rad)
+                # a abertura e pouco maior que a caixa e os dedos raspam nas bordas da tampa
+                lows = []
+                for n in names:
+                    try:
+                        lows.append(max(float(self.robot_commander.get_joint(n).min_bound()), 0.0))
+                    except Exception:
+                        lows.append(0.0)
+                goal_pos = lows
+                target = dict(zip(names, goal_pos))
+            if not open_gripper and squeeze:
+                # alvo alem do contato = forca de aperto. SO na pega: no vazio os dedos se
+                # cruzam e o MoveIt ve auto-colisao (START_STATE_IN_COLLISION)
+                goal_pos = [v + 0.15 for v in goal_pos]
+            from control_msgs.msg import JointTolerance
+
+            def send(duration: float, positions: Optional[Sequence[float]] = None) -> None:
+                goal = FollowJointTrajectoryGoal()
+                goal.trajectory.joint_names = names
+                pt = JointTrajectoryPoint()
+                pt.positions = list(goal_pos if positions is None else positions)
+                pt.velocities = [0.0] * len(names)
+                pt.time_from_start = rospy.Duration(duration)
+                goal.trajectory.points = [pt]
+                # tolerancia de tempo longa: o controlador continua empurrando os dedos
+                # (ao fechar, isso mantem o aperto na caixa durante a elevacao)
+                goal.goal_time_tolerance = rospy.Duration(3600.0)
+                # SEM tolerancia de trajetoria: com a do yaml (0.05 rad) o controlador ABORTA
+                # quando o dedo trava na caixa e passa a segurar a posicao atual = forca zero
+                goal.path_tolerance = [JointTolerance(name=n, position=10.0) for n in names]
+                goal.goal_tolerance = [JointTolerance(name=n, position=10.0) for n in names]
+                client.send_goal(goal)
+
+            # Nao confia no resultado da acao: os dedos do Gazebo ficam atras da trajetoria e
+            # o controlador aborta no meio do curso. Acompanha a posicao real e reenvia.
+            def read() -> List[float]:
+                return [float(v) for v in self.gripper_group.get_current_joint_values()]
+
+            if not open_gripper:
+                return self._close_fingers_balanced(send, read, names, goal_pos)
+
+            send(2.5)
+            t0 = rospy.get_time()
+            last = read()
+            last_change = rospy.get_time()
+            n_resend = 0
+            while not rospy.is_shutdown() and (rospy.get_time() - t0) < 12.0:
+                rospy.sleep(0.25)
+                cur = read()
+                if open_gripper and max(abs(c - g) for c, g in zip(cur, goal_pos)) < 0.08:
+                    break
+                if max(abs(c - l) for c, l in zip(cur, last)) > 0.01:
+                    last_change = rospy.get_time()
+                last = cur
+                if (rospy.get_time() - last_change) > 0.8 and (rospy.get_time() - t0) > 1.0:  # dedos parados
+                    if not open_gripper:
+                        break  # fechou ate o contato (ou ate o fim do curso)
+                    if n_resend >= 3:
+                        break
+                    n_resend += 1
+                    rospy.logwarn(f"[Grasp] Dedos parados em {np.round(cur, 3)}; reenviando ABRIR ({n_resend}/3).")
+                    send(1.5)
+                    last_change = rospy.get_time()
+
+            final_vals = list(self.gripper_group.get_current_joint_values())
+            mean_angle = float(sum(final_vals) / max(len(final_vals), 1))
+            if open_gripper:
+                ok = max(abs(v - float(target[n])) for n, v in zip(names, final_vals)) < 0.12
+            else:
+                ok = mean_angle >= FINGER_HOLD_RANGE[0]
+            rospy.loginfo(
+                f"[Grasp] Garra {'ABRIR' if open_gripper else 'FECHAR'} (direto no controlador): "
+                f"{'OK' if ok else 'FALHOU'} (juntas={[round(v, 3) for v in final_vals]})"
+            )
+            return ok
+        except Exception as exc:
+            rospy.logwarn(f"[Grasp] Comando direto da garra falhou ({exc}); usando MoveIt.")
+            return None
+
+    def _close_fingers_balanced(self, send, read, names: Sequence[str], close_pos: Sequence[float]) -> bool:
+        """Fecha devagar ate cada dedo travar (contato) e entao segura em contato + delta.
+
+        Alvo fixo em 'Close' satura os 3 dedos (2 N.m cada): o dedo 1, sozinho de um lado,
+        perde para os dedos 2+3 e a caixa o empurra para fora do curso (juntas negativas).
+        """
+        q0 = read()
+        send(FINGER_CLOSE_RAMP_S, close_pos)
+        t0 = rospy.get_time()
+        hist: List[Tuple[float, List[float]]] = [(t0, q0)]
+        contact_q: List[Optional[float]] = [None] * len(names)
+        while not rospy.is_shutdown() and (rospy.get_time() - t0) < FINGER_CLOSE_RAMP_S + 3.0:
+            rospy.sleep(0.1)
+            now = rospy.get_time()
+            cur = read()
+            hist.append((now, cur))
+            past = [q for (t, q) in hist if now - t >= 0.4]
+            if not past or (now - t0) < 1.0:
+                continue
+            ref = past[-1]
+            for i in range(len(names)):
+                stalled = abs(cur[i] - ref[i]) < 0.01
+                if contact_q[i] is None and stalled:
+                    contact_q[i] = cur[i]
+            if all(c is not None for c in contact_q):
+                break
+        cur = read()
+        hold = []
+        for i in range(len(names)):
+            if cur[i] >= float(close_pos[i]) - 0.10:  # fechou no vazio: nao cruza os dedos
+                hold.append(float(close_pos[i]))
+            else:
+                hold.append(float(np.clip(cur[i] + FINGER_GRIP_DELTA, 0.0, close_pos[i])))
+        send(0.4, hold)
+        rospy.sleep(1.2)  # deixa o aperto equilibrar (e o grasp_fix contar os contatos)
+        final_vals = read()
+        mean_angle = float(np.mean(final_vals))
+        ok = FINGER_HOLD_RANGE[0] <= mean_angle <= FINGER_HOLD_RANGE[1] and min(final_vals) > 0.05
+        rospy.loginfo(
+            f"[Grasp] Garra FECHAR (balanceado): contato={[None if c is None else round(c, 3) for c in contact_q]} "
+            f"-> alvo de aperto={[round(v, 3) for v in hold]} -> final={[round(v, 3) for v in final_vals]} "
+            f"({'segurando' if ok else ('fechou no vazio' if mean_angle > FINGER_HOLD_RANGE[1] else 'NAO segurando')})"
+        )
+        return ok
+
+    def set_gripper(self, open_gripper: bool, squeeze: bool = False, wide: bool = False) -> bool:
         state_str = "ABRIR" if open_gripper else "FECHAR"
         named_target = "Open" if open_gripper else "Close"
 
         if self.dry_run or self.gripper_group is None:
             rospy.loginfo(f"[Dry-Run] Garra: {state_str} (alvo nomeado='{named_target}').")
             return True
+
+        direct = self._set_gripper_direct(open_gripper, named_target, squeeze=squeeze, wide=wide)
+        if direct is not None:
+            return direct
 
         try:
             self.gripper_group.set_start_state_to_current_state()
@@ -1742,6 +2572,23 @@ class GazeboNBVRunner(NBVMelhorias):
             rospy.sleep(0.20)
 
             final_vals = list(self.gripper_group.get_current_joint_values())
+            if open_gripper:
+                # o controlador pode abortar no meio do curso: reenvia e confere a posicao real
+                target = self.gripper_group.get_named_target_values(named_target)
+                names = self.gripper_group.get_active_joints()
+                for attempt in range(3):
+                    err = max(abs(v - target[n]) for n, v in zip(names, final_vals))
+                    ok = err < 0.10
+                    if ok:
+                        break
+                    rospy.logwarn(f"[Grasp] Garra a {err:.2f} rad do alvo; nova tentativa {attempt + 1}/3.")
+                    self.gripper_group.set_start_state_to_current_state()
+                    self.gripper_group.set_named_target(named_target)
+                    self.gripper_group.go(wait=True)
+                    self.gripper_group.stop()
+                    rospy.sleep(0.50)
+                    final_vals = list(self.gripper_group.get_current_joint_values())
+                    ok = max(abs(v - target[n]) for n, v in zip(names, final_vals)) < 0.10
             mean_angle = sum(final_vals) / max(len(final_vals), 1)
             # Ao fechar sobre a caixa no Gazebo, o contato físico trava os dedos (~0.55-0.95 rad)
             # antes de 1.20 rad; isso já configura preensão válida mesmo se go() retornar False.
@@ -1808,7 +2655,7 @@ class GazeboNBVRunner(NBVMelhorias):
 
         self.last_ocr_confidence = best_conf
         self.last_matched_drug = best_drug
-        if best_drug is not None and best_conf >= self.best_episode_ocr_conf:
+        if best_drug is not None and best_conf > 0.0 and best_conf >= self.best_episode_ocr_conf:
             self.best_episode_ocr_conf = best_conf
             self.best_episode_drug = best_drug
 
@@ -1822,13 +2669,199 @@ class GazeboNBVRunner(NBVMelhorias):
             save_ply=True,
             ply_frame="base",
         )
-        if getattr(decision, "matched_drug", None) and not self.last_matched_drug:
+        if getattr(decision, "matched_drug", None) and self.last_ocr_confidence > 0.0 and not self.last_matched_drug:
             self.last_matched_drug = decision.matched_drug
             if self.best_episode_drug is None:
                 self.best_episode_drug = decision.matched_drug
         img_out = cfg.NBV_OUTPUT_DIR / f"gazebo_step{step_idx:02d}_2d.png"
         save_annotated_2d(rgb, detections, ocr_results, decision, img_out)
         return decision
+
+    def _gazebo_box_truth_base(self) -> Optional[Tuple[np.ndarray, np.ndarray, Tuple[float, float, float], np.ndarray]]:
+        """Pose REAL da caixa no frame da base (Gazebo): centro, rotacao, extensoes alinhadas
+        a base e eixo horizontal menor (para os dedos). So para diagnostico / --grasp-only."""
+        try:
+            from gazebo_msgs.msg import ModelStates
+            from scipy.spatial.transform import Rotation as Rot
+
+            st = rospy.wait_for_message("/gazebo/model_states", ModelStates, timeout=2.0)
+
+            def T_of(pose):
+                T = np.eye(4)
+                q = pose.orientation
+                T[:3, :3] = Rot.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
+                T[:3, 3] = [pose.position.x, pose.position.y, pose.position.z]
+                return T
+
+            names = list(st.name)
+            robot = next((n for n in names if n in ("jaco", "j2n6s300") or "j2n6s300" in n), None)
+            if robot is None or self.moveit_box_id not in names:
+                return None
+            T_world_robot = T_of(st.pose[names.index(robot)])
+            T_world_box = T_of(st.pose[names.index(self.moveit_box_id)])
+            T_root_base = np.eye(4)
+            for parent in ("root", "world"):
+                try:
+                    tr = self.tf_buffer.lookup_transform(parent, self.base_frame, rospy.Time(0), rospy.Duration(1.0))
+                    t, q = tr.transform.translation, tr.transform.rotation
+                    T_root_base = quat_to_matrix_4x4(t.x, t.y, t.z, q.x, q.y, q.z, q.w)
+                    break
+                except Exception:
+                    continue
+            T_base_box = np.linalg.inv(T_world_robot @ T_root_base) @ T_world_box
+            R = T_base_box[:3, :3]
+            dims = np.asarray(BOX_DIMS_MODEL, dtype=float)
+            ext = np.abs(R) @ dims
+            horiz = [i for i in range(3) if abs(R[2, i]) < 0.5]
+            pinch = None
+            if horiz:
+                i_min = min(horiz, key=lambda i: dims[i])
+                a = np.array([R[0, i_min], R[1, i_min], 0.0])
+                pinch = a / (np.linalg.norm(a) + 1e-9)
+            return T_base_box[:3, 3].copy(), R, (float(ext[0]), float(ext[1]), float(ext[2])), pinch
+        except Exception as exc:
+            rospy.logwarn(f"[Gazebo Truth] Nao foi possivel ler a pose real da caixa: {exc}")
+            return None
+
+    def _grasp_center_offset_world(self, grasp_quat: np.ndarray) -> Optional[np.ndarray]:
+        """Deslocamento horizontal (frame da base) do centro da abertura dos dedos em relacao
+        ao efetuador. O dedo 1 fica de um lado e os dedos 2-3 do outro: o ponto onde eles se
+        encontram NAO fica no eixo do efetuador."""
+        try:
+            from scipy.spatial.transform import Rotation as Rot
+
+            ee = self.move_group.get_end_effector_link()
+            tips = []
+            for i in (1, 2, 3):
+                t = self.tf_buffer.lookup_transform(
+                    ee, f"j2n6s300_link_finger_tip_{i}", rospy.Time(0), rospy.Duration(1.0)
+                ).transform.translation
+                tips.append(np.array([t.x, t.y, t.z]))
+            center_ee = 0.5 * (tips[0] + 0.5 * (tips[1] + tips[2]))
+            off = Rot.from_quat(grasp_quat).apply(center_ee)
+            off[2] = 0.0
+            return off
+        except Exception as exc:
+            rospy.logwarn(f"[Grasp] Nao foi possivel medir o centro da abertura dos dedos: {exc}")
+            return None
+
+    def _grasp_and_lift(self, cx: float, cy: float, cz: float) -> bool:
+        """Etapa 4 isolada (usada no episodio completo e no modo --grasp-only)."""
+        rospy.loginfo("\n==================== ETAPA 4: PEGA E ELEVAÇÃO (GRASP & LIFT) ====================")
+        truth = self._gazebo_box_truth_base()
+        if truth is not None:
+            c_true, _, ext_true, pinch_true = truth
+            pinch_est = getattr(self, "_pinch_axis_pca", None)
+            if pinch_true is not None and pinch_est is not None:
+                ang = np.degrees(np.arccos(min(1.0, abs(float(np.dot(pinch_true[:2], pinch_est[:2]))))))
+                rospy.loginfo(
+                    f"[Gazebo Truth] eixo de pinca: estimado={np.round(pinch_est[:2], 2)} real={np.round(pinch_true[:2], 2)} "
+                    f"-> erro={ang:.0f} graus (tolerancia da pega: 25)"
+                )
+            rospy.loginfo(
+                f"[Gazebo Truth] caixa real: centro={np.round(c_true, 3)} ext={np.round(ext_true, 3)} | "
+                f"erro da percepcao: dxy={np.hypot(cx - c_true[0], cy - c_true[1]) * 100:.1f} cm, "
+                f"dz={(cz - c_true[2]) * 100:+.1f} cm | tampa real z={c_true[2] + 0.5 * ext_true[2]:.3f}, "
+                f"medida nos pontos z={getattr(self, '_box_top_z_est', float('nan')):.3f}"
+            )
+        grasp_pos = [cx, cy, max(cz + self.grasp_z_offset, 0.045)]
+        r_box = float(np.hypot(cx, cy))
+        rospy.loginfo(f"[Grasp] Alvo r_xy={r_box:.3f} m (envelope mapeado no diag_ik: r_xy ~0.42 m)")
+        grasp_sol = self._solve_grasp_ik_without_box(grasp_pos, (cx, cy, cz))
+        # o filtro anti-contorcao depende da postura atual: tenta de novo a partir do Home
+        if grasp_sol is None and not self.dry_run and self.move_group is not None:
+            rospy.logwarn("[Grasp] Sem IK na postura atual; voltando ao Home e tentando de novo.")
+            if self.go_to_home_ready_pose():
+                grasp_sol = self._solve_grasp_ik_without_box(grasp_pos, (cx, cy, cz))
+        grasp_prefer: Optional[Tuple[float, str, float]] = None
+        if grasp_sol is not None:
+            grasp_prefer = (float(grasp_sol[2]), str(grasp_sol[3]), float(grasp_sol[4]))
+            rospy.loginfo(
+                f"[Grasp] Orientacao escolhida: tilt={grasp_sol[2]:.0f} graus ({grasp_sol[3]}), yaw={grasp_sol[4]:+.0f} graus"
+            )
+            # Recua 13 cm ao longo do proprio eixo de aproximacao da garra (-z_ee).
+            # Com pega inclinada/lateral o recuo e quase horizontal: so garante uma
+            # folga minima acima do ponto de pega, sem desviar da linha de aproximacao.
+            z_ee = grasp_sol[5]
+            pre_vec = np.asarray(grasp_pos, dtype=float) - 0.13 * z_ee
+            if float(grasp_sol[2]) >= GRASP_LATERAL_TILT:
+                pre_z = max(float(pre_vec[2]), float(grasp_pos[2]) + 0.03)
+            else:
+                pre_z = max(float(pre_vec[2]), cz + 0.12, 0.18)
+            pre_grasp_pos = [float(pre_vec[0]), float(pre_vec[1]), pre_z]
+        else:
+            pre_grasp_pos = [cx, cy, max(cz + 0.16, 0.20)]
+        lift_pos = [cx, cy, max(cz + 0.22, 0.26)]
+
+        if not self.set_gripper(open_gripper=True, wide=True):
+            rospy.logerr("[Grasp] Garra nao abriu; abortando a pega.")
+            return False
+        if grasp_sol is not None:
+            # o frame j2n6s300_end_effector NAO fica nas pontas dos dedos: ajusta a altura
+            # para que as PONTAS (medidas pelo TF, garra aberta) fiquem na altura certa
+            z_fix = self._grasp_ee_z_for_fingertips(cz, np.asarray(grasp_sol[5], dtype=float))
+            if z_fix is not None:
+                grasp_pos = [grasp_pos[0], grasp_pos[1], z_fix]
+            off = self._grasp_center_offset_world(grasp_sol[6])
+            if off is not None:
+                rospy.loginfo(
+                    f"[Grasp] Centro da abertura dos dedos a ({off[0] * 100:+.1f}, {off[1] * 100:+.1f}) cm do "
+                    f"efetuador -> deslocando a pega para centralizar os dedos na caixa"
+                )
+                grasp_pos = [grasp_pos[0] - off[0], grasp_pos[1] - off[1], grasp_pos[2]]
+                pre_grasp_pos = [pre_grasp_pos[0] - off[0], pre_grasp_pos[1] - off[1], pre_grasp_pos[2]]
+        if self.move_ee_topdown(pre_grasp_pos, label="Pré-Pega (Pre-Grasp)", prefer=grasp_prefer):
+            if not self.dry_run and self.scene is not None:
+                self.scene.remove_world_object(self.moveit_box_id)
+                rospy.sleep(0.10)
+            if self.move_ee_topdown(grasp_pos, label="Descida Final (Grasp)", prefer=grasp_prefer):
+                # sem aperto extra: com o gazebo_grasp_fix o contato basta, e empurrar alem
+                # do contato fazia o ODE ejetar a caixa
+                self._log_fingertips_vs_box((cx, cy, cz), "antes de fechar")
+                truth0 = self._gazebo_box_truth_base()
+                self.set_gripper(open_gripper=False, squeeze=False)
+                self._log_fingertips_vs_box((cx, cy, cz), "depois de fechar")
+                truth1 = self._gazebo_box_truth_base()
+                if truth0 is not None and truth1 is not None:
+                    d = truth1[0] - truth0[0]
+                    cos_t = float(np.clip(np.trace(truth0[1].T @ truth1[1]) * 0.5 - 0.5, -1.0, 1.0))
+                    rospy.loginfo(
+                        f"[Gazebo Truth] caixa ao fechar: deslocou dxy={np.hypot(d[0], d[1]) * 100:.1f} cm "
+                        f"(dx={d[0] * 100:+.1f}, dy={d[1] * 100:+.1f}), dz={d[2] * 100:+.1f} cm, "
+                        f"girou {np.degrees(np.arccos(cos_t)):.0f} graus"
+                    )
+                held, mean_f = self._fingers_holding_object()
+                if not held:
+                    rospy.logerr(
+                        f"[Grasp] Dedos nao seguram a caixa (media={mean_f:.2f} rad; "
+                        f"segurando = {FINGER_HOLD_RANGE[0]:.2f}..{FINGER_HOLD_RANGE[1]:.2f}). "
+                        f"Abrindo e recuando sem levantar."
+                    )
+                    self.set_gripper(open_gripper=True)
+                    self.move_ee_topdown(pre_grasp_pos, label="Recuo (Pre-Grasp)", prefer=grasp_prefer)
+                    self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
+                else:
+                    self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
+                    self.attach_target_box_to_gripper(attach=True)
+                    if self.move_ee_topdown(lift_pos, label="Elevação (Lift)", prefer=grasp_prefer):
+                        truth2 = self._gazebo_box_truth_base()
+                        if truth1 is not None and truth2 is not None:
+                            rise = float(truth2[0][2] - truth1[0][2])
+                            rospy.loginfo(f"[Gazebo Truth] caixa real subiu {rise * 100:+.1f} cm com o lift")
+                            if rise < LIFT_MIN_RISE:
+                                rospy.logerr(
+                                    f"[FALHA] O braco subiu mas a caixa real ficou para tras "
+                                    f"(subiu {rise * 100:.1f} cm < {LIFT_MIN_RISE * 100:.0f} cm)."
+                                )
+                                return False
+                        rospy.loginfo(
+                            f"[SUCESSO] Objeto capturado e elevado em ({cx:.3f}, {cy:.3f}, {cz:.3f}) | "
+                            f"Medicamento={self.best_episode_drug} (conf={self.best_episode_ocr_conf:.2f})!"
+                        )
+                        return True
+            else:
+                self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
+        return False
 
     def run_episode(self) -> None:
         self.controller.reset()
@@ -1839,7 +2872,29 @@ class GazeboNBVRunner(NBVMelhorias):
 
         self.inspect_or_randomize_gazebo_target()
         self.set_gripper(open_gripper=False)
-        self.go_to_home_ready_pose()
+        # a grade e o IK partem da postura atual: sem Home, o resto do episodio fica torto
+        if not self.go_to_home_ready_pose() and not self.go_to_home_ready_pose():
+            rospy.logerr("[Etapa 0] Home falhou duas vezes; reinicie a simulacao antes de rodar de novo.")
+            return
+
+        if self.grasp_only:
+            truth = self._gazebo_box_truth_base()
+            if truth is None:
+                rospy.logerr("[Grasp-Only] Pose real da caixa indisponivel em /gazebo/model_states.")
+                return
+            c_true, _, ext_true, pinch_true = truth
+            rospy.loginfo(
+                f"[Grasp-Only] Pulando Etapas 1-3: caixa REAL em {np.round(c_true, 3)}, ext={np.round(ext_true, 3)}, "
+                f"eixo menor={None if pinch_true is None else np.round(pinch_true, 2)}"
+            )
+            self.estimated_box_size = ext_true
+            self._box_top_z_est = float(c_true[2] + 0.5 * ext_true[2])
+            self._pinch_axis_pca = pinch_true
+            self._pinch_axis_ratio = 0.0
+            cx, cy, cz = [float(v) for v in c_true]
+            self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
+            self._grasp_and_lift(cx, cy, cz)
+            return
 
         if not self.search_with_guard_poses() or self.memorized_target_3d is None:
             rospy.logwarn("[Search] Nenhum alvo confirmado na caixa delimitadora da bancada.")
@@ -1859,7 +2914,9 @@ class GazeboNBVRunner(NBVMelhorias):
         self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
 
         rospy.loginfo("\n==================== ETAPA 2: TRAVAMENTO DO OLHAR (GAZE LOCK) ====================")
-        self.lock_gaze_and_reconfigure_arm([cx, cy, cz])
+        if not self.lock_gaze_and_reconfigure_arm([cx, cy, cz]):
+            rospy.logerr("[Gaze Lock] Falhou; abortando antes da aproximacao.")
+            return
 
         rospy.loginfo("\n==================== ETAPA 3: APROXIMAÇÃO COM CÂMERA TRAVADA ====================")
         if not self.gaze_locked_cartesian_approach([cx, cy, cz], stop_height_above_target=0.26):
@@ -1900,27 +2957,7 @@ class GazeboNBVRunner(NBVMelhorias):
                 f"(OCR_fundido={self.best_episode_drug}, conf={self.best_episode_ocr_conf:.2f} < {self.ocr_conf_thresh:.2f})."
             )
         else:
-            rospy.loginfo("\n==================== ETAPA 4: PEGA E ELEVAÇÃO (GRASP & LIFT) ====================")
-            pre_grasp_pos = [cx, cy, max(cz + 0.16, 0.20)]
-            grasp_pos = [cx, cy, max(cz + self.grasp_z_offset, 0.045)]
-            lift_pos = [cx, cy, max(cz + 0.22, 0.26)]
-
-            self.set_gripper(open_gripper=True)
-            if self.move_ee_topdown(pre_grasp_pos, label="Pré-Pega (Pre-Grasp)"):
-                if not self.dry_run and self.scene is not None:
-                    self.scene.remove_world_object(self.moveit_box_id)
-                    rospy.sleep(0.10)
-                if self.move_ee_topdown(grasp_pos, label="Descida Final (Grasp)"):
-                    self.set_gripper(open_gripper=False)
-                    self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
-                    self.attach_target_box_to_gripper(attach=True)
-                    if self.move_ee_topdown(lift_pos, label="Elevação (Lift)"):
-                        rospy.loginfo(
-                            f"[SUCESSO] Objeto capturado e elevado em ({cx:.3f}, {cy:.3f}, {cz:.3f}) | "
-                            f"Medicamento={self.best_episode_drug} (conf={self.best_episode_ocr_conf:.2f})!"
-                        )
-                else:
-                    self.sync_target_box_in_moveit([cx, cy, cz], self.estimated_box_size)
+            self._grasp_and_lift(cx, cy, cz)
 
         log_path = cfg.NBV_OUTPUT_DIR / "gazebo_nbv_episode.json"
         with open(log_path, "w", encoding="utf-8") as f:
@@ -1961,6 +2998,10 @@ def main() -> None:
     parser.add_argument("--require-ocr", action="store_true", help="Exige confirmação do nome no OCR antes de fechar a garra.")
     parser.add_argument("--dry-run", action="store_true", help="Não movimenta o braço nem a garra via MoveIt.")
     parser.add_argument("--use-wbf", action="store_true", help="Ativa WBF/TTA na detecção.")
+    parser.add_argument(
+        "--grasp-only", action="store_true",
+        help="Pula as Etapas 1-3 e testa so a pega, com a pose REAL da caixa lida do Gazebo.",
+    )
     args, _ = parser.parse_known_args()
 
     rospy.init_node("med_detector_gazebo_nbv", anonymous=True)
@@ -2003,6 +3044,7 @@ def main() -> None:
         require_ocr=args.require_ocr,
         dry_run=args.dry_run,
         use_wbf=args.use_wbf,
+        grasp_only=args.grasp_only,
     )
 
     if args.calibrate_sigma:

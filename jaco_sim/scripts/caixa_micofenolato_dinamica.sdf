@@ -1,0 +1,54 @@
+<?xml version="1.0" ?>
+<sdf version="1.6">
+  <model name="caixa_micofenolato">
+    <!-- dinamica: precisa poder ser agarrada e levantada (static=true a tornava uma parede) -->
+    <static>false</static>
+    <link name="link">
+      <!-- 80 g; inercia de caixa solida 0.06 x 0.13 x 0.09 m -->
+      <inertial>
+        <mass>0.08</mass>
+        <inertia>
+          <ixx>1.667e-4</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>7.80e-5</iyy><iyz>0</iyz>
+          <izz>1.367e-4</izz>
+        </inertia>
+      </inertial>
+      <!-- Corpo da caixa: X=0.06m (profundidade), Y=0.13m (largura), Z=0.09m (altura) -->
+      <collision name="collision">
+        <geometry>
+          <box><size>0.06 0.13 0.09</size></box>
+        </geometry>
+        <surface>
+          <friction><ode><mu>1.5</mu><mu2>1.5</mu2></ode></friction>
+          <contact><ode><kp>1e6</kp><kd>100</kd><min_depth>0.001</min_depth><max_vel>0.01</max_vel></ode></contact>
+        </surface>
+      </collision>
+
+      <visual name="corpo_visual">
+        <geometry>
+          <box><size>0.06 0.13 0.09</size></box>
+        </geometry>
+        <material>
+          <ambient>0.88 0.88 0.86 1</ambient>
+          <diffuse>0.90 0.90 0.88 1</diffuse>
+          <specular>0.05 0.05 0.05 1</specular>
+        </material>
+      </visual>
+
+      <!-- Unico rotulo: face +X. Com a caixa alinhada ao frame da base, fica voltada PARA a base do robo -->
+      <visual name="rotulo_frente">
+        <pose>0.0306 0 0 0 0 0</pose>
+        <geometry>
+          <box><size>0.001 0.128 0.088</size></box>
+        </geometry>
+        <material>
+          <script>
+            <uri>model://caixa_micofenolato/materials/scripts</uri>
+            <uri>model://caixa_micofenolato/materials/textures</uri>
+            <name>CaixaMicofenolato/Frente</name>
+          </script>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

@@ -29,6 +29,7 @@ DEFAULT_DRUG_VOCAB = [
     "BUSCOPAN",
     "BENUGRIP",
     "ALLEGRA",
+    "MICOFENOLATO",
 ]
 
 

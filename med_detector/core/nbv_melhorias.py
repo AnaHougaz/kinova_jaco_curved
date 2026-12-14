@@ -123,8 +123,8 @@ class NBVMelhorias:
         self,
         target_3d: Sequence[float],
         label_normal: Sequence[float],        # unitaria, apontando PARA FORA do rotulo
-        dists=(0.30, 0.38),
-        thetas_deg=(10.0, 25.0, 40.0),        # angulo de incidencia vs normal
+        dists=(0.36, 0.42, 0.48),
+        thetas_deg=(20.0, 35.0, 50.0, 70.0),        # angulo de incidencia vs normal
         n_phi: int = 8,
         roll_offsets_deg=(-30.0, 0.0, 30.0),  # em torno do "texto em pe"
     ) -> List[ViewCand]:
@@ -150,7 +150,7 @@ class NBVMelhorias:
     # 3) Pontuacao
     # ------------------------------------------------------------------
     @staticmethod
-    def ocr_prior(theta_deg: float, dist: float, d_opt: float = 0.35, s_d: float = 0.10) -> float:
+    def ocr_prior(theta_deg: float, dist: float, d_opt: float = 0.42, s_d: float = 0.10) -> float:
         """Probabilidade a priori de OCR ok. PLACEHOLDER: ajuste com dados do
         simulador (confianca medida x angulo de incidencia x distancia)."""
         ang = max(np.cos(np.radians(theta_deg)), 0.0) ** 2

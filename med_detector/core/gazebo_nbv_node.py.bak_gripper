@@ -1364,11 +1364,16 @@ class GazeboNBVRunner(NBVMelhorias):
         best_score = float("inf")
         best_desc = ""
 
-        for dist in (0.32, 0.36, 0.28):
-            for el_deg in (50.0, 62.0, 40.0):
+        n_geom_skip = 0
+        n_ik_fail = 0
+        n_anti_fail = 0
+        n_ok = 0
+
+        for dist in (0.36, 0.40, 0.44, 0.33):
+            for el_deg in (56.0, 65.0, 48.0, 72.0):
                 el_rad = np.radians(el_deg)
                 horiz = dist * float(np.cos(el_rad))
-                for az_off in (0.0, 25.0, -25.0, 50.0, -50.0):
+                for az_off in (0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0):
                     az = front_az + np.radians(az_off)
                     cam_pos = np.array(
                         [
@@ -1379,11 +1384,12 @@ class GazeboNBVRunner(NBVMelhorias):
                         dtype=np.float32,
                     )
                     r_xy = float(np.hypot(cam_pos[0], cam_pos[1]))
-                    if not (0.18 <= r_xy <= 0.78) or cam_pos[2] < 0.20:
+                    if not (0.18 <= r_xy <= 0.78) or cam_pos[2] < 0.24:
+                        n_geom_skip += 1
                         continue
 
                     T_look = look_at_pose_base(cam_pos, tgt)
-                    for roll_deg in (0.0, -30.0, 30.0, -60.0, 60.0, -90.0, 90.0):
+                    for roll_deg in (-135.0, -150.0, -120.0, 180.0, 150.0, 120.0, -90.0, 90.0, -60.0, 60.0, -30.0, 30.0, 0.0):
                         rad = np.radians(roll_deg)
                         c, s = float(np.cos(rad)), float(np.sin(rad))
                         R_z = np.array(
@@ -1391,6 +1397,10 @@ class GazeboNBVRunner(NBVMelhorias):
                             dtype=np.float32,
                         )
                         T_ee = (T_look @ R_z) @ T_cam_ee
+                        if float(T_ee[2, 3]) < float(tgt[2]) + 0.11:
+                            n_geom_skip += 1
+                            continue
+
                         pg = PoseStamped()
                         pg.header.frame_id = self.base_frame
                         pg.header.stamp = rospy.Time.now()
@@ -1398,19 +1408,26 @@ class GazeboNBVRunner(NBVMelhorias):
 
                         ik_joints = self._solve_ik_fast(pg, seed_joints=curr_q)
                         if ik_joints is None:
+                            n_ik_fail += 1
                             continue
                         ok_anti, sigma_min, kin_cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
                         if not ok_anti:
+                            n_anti_fail += 1
                             continue
 
-                        score = kin_cost + 0.015 * abs(roll_deg) + 0.5 * abs(az_off) / 25.0
+                        n_ok += 1
+                        score = kin_cost + 0.002 * abs(roll_deg) + 0.4 * abs(az_off) / 25.0
                         if score < best_score:
                             best_score = score
                             best_q_adj = [float(v) for v in q_adj]
                             best_cam_pos = cam_pos
                             best_desc = f"d={dist:.2f}m, elev={el_deg:.0f}°, az_off={az_off:+.0f}°, roll={roll_deg:+.0f}°, sigma={sigma_min:.3f}"
-                if best_q_adj is not None and dist == 0.32:
+                if best_q_adj is not None and dist <= 0.42:
                     break
+
+        rospy.loginfo(
+            f"[Approach Search] validas={n_ok} | geom_skip={n_geom_skip} | ik_fail={n_ik_fail} | anti_fail={n_anti_fail}"
+        )
 
         if best_q_adj is None or best_cam_pos is None:
             rospy.logerr("[Approach] Nenhuma pose de aproximação viável encontrada pelo IK/SVD.")
@@ -1466,17 +1483,17 @@ class GazeboNBVRunner(NBVMelhorias):
             return []
 
         tgt = np.asarray(target_3d, dtype=float)
-        rolls_nbv = (0.0, -30.0, 30.0, -60.0, 60.0, -90.0, 90.0)
+        rolls_nbv = (-135.0, -150.0, -120.0, 180.0, 150.0, 120.0, -90.0, 90.0, -60.0, 60.0, -30.0, 30.0, 0.0)
         raw_cands = self._fallback_frontal_hemisphere_viewcands(
-            tgt, dists=(0.28, 0.34), roll_offsets_deg=rolls_nbv
+            tgt, dists=(0.36, 0.42), roll_offsets_deg=rolls_nbv
         )
         mode_tag = "NBV_Vista"
         if label_normal is not None and float(np.linalg.norm(label_normal)) > 1e-4:
             cone_cands = self.generate_cone_candidates(
                 target_3d=tgt,
                 label_normal=label_normal,
-                dists=(0.28, 0.34),
-                thetas_deg=(20.0, 40.0, 55.0),
+                dists=(0.36, 0.42),
+                thetas_deg=(20.0, 35.0, 50.0),
                 n_phi=8,
                 roll_offsets_deg=rolls_nbv,
             )
@@ -1495,7 +1512,7 @@ class GazeboNBVRunner(NBVMelhorias):
             r_base = float(np.hypot(c.cam_pos[0], c.cam_pos[1]))
             if not (0.18 <= r_base <= 0.78):
                 continue
-            if float(c.cam_pos[2]) < self.workspace.z_min + 0.14:
+            if float(c.cam_pos[2]) < max(self.workspace.z_min + 0.14, float(tgt[2]) + 0.22):
                 continue
             if any(float(np.linalg.norm(c.cam_pos - np.asarray(pv, float))) < 0.055 for pv in visited_cam_positions):
                 continue
@@ -1511,7 +1528,7 @@ class GazeboNBVRunner(NBVMelhorias):
             pre_scored.append((prior_info, c))
 
         pre_scored.sort(key=lambda item: item[0], reverse=True)
-        top_10 = [c for _, c in pre_scored[:24]]
+        top_10 = [c for _, c in pre_scored[:78]]
 
         _, T_ee_cam = self.lookup_transforms()
         T_cam_ee = np.linalg.inv(T_ee_cam)
@@ -1524,6 +1541,8 @@ class GazeboNBVRunner(NBVMelhorias):
                 float(c.quat[0]), float(c.quat[1]), float(c.quat[2]), float(c.quat[3]),
             )
             T_ee = T_cam @ T_cam_ee
+            if float(T_ee[2, 3]) < float(tgt[2]) + 0.11:
+                continue
 
             pg = PoseStamped()
             pg.header.frame_id = self.base_frame
@@ -1702,12 +1721,15 @@ class GazeboNBVRunner(NBVMelhorias):
                     pose_goal.pose.orientation.z = float(quat[2])
                     pose_goal.pose.orientation.w = float(quat[3])
 
-                    ik_joints = self._solve_ik_fast(pose_goal, seed_joints=curr_q)
-                    if ik_joints is None:
-                        continue
-                    ok, _, cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
-                    if ok and (best is None or cost < best[0]):
-                        best = (cost, [float(v) for v in q_adj], tilt, sign, yaw)
+                    natural_seed = [-0.83, 3.00, 1.07, -0.38, 0.95, 0.50]
+                    for seed in (curr_q, natural_seed):
+                        ik_joints = self._solve_ik_fast(pose_goal, seed_joints=seed)
+                        if ik_joints is None:
+                            continue
+                        ok, _, cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, seed)
+                        if ok and (best is None or cost < best[0]):
+                            best = (cost, [float(v) for v in q_adj], tilt, sign, yaw)
+                            break
             if best is not None:
                 break  # menor inclinacao que funcionou; nao procura inclinacoes maiores
 
@@ -1727,21 +1749,32 @@ class GazeboNBVRunner(NBVMelhorias):
 
     def set_gripper(self, open_gripper: bool) -> bool:
         state_str = "ABRIR" if open_gripper else "FECHAR"
-        target_val = 0.10 if open_gripper else 1.15
+        named_target = "Open" if open_gripper else "Close"
 
         if self.dry_run or self.gripper_group is None:
-            rospy.loginfo(f"[Dry-Run] Garra: {state_str} (valor alvo={target_val:.2f} rad).")
+            rospy.loginfo(f"[Dry-Run] Garra: {state_str} (alvo nomeado='{named_target}').")
             return True
 
         try:
-            joint_vals = self.gripper_group.get_current_joint_values()
-            target_joints = [target_val for _ in joint_vals]
-            self.gripper_group.set_joint_value_target(target_joints)
-            ok = self.gripper_group.go(wait=True)
+            self.gripper_group.set_start_state_to_current_state()
+            self.gripper_group.set_named_target(named_target)
+            ok = bool(self.gripper_group.go(wait=True))
             self.gripper_group.stop()
+            self.gripper_group.clear_pose_targets()
             rospy.sleep(0.20)
-            rospy.loginfo(f"[Grasp] Garra {state_str}: {'OK' if ok else 'FALHOU'}")
-            return bool(ok)
+
+            final_vals = list(self.gripper_group.get_current_joint_values())
+            mean_angle = sum(final_vals) / max(len(final_vals), 1)
+            # Ao fechar sobre a caixa no Gazebo, o contato físico trava os dedos (~0.55-0.95 rad)
+            # antes de 1.20 rad; isso já configura preensão válida mesmo se go() retornar False.
+            if not open_gripper and not ok and mean_angle >= 0.45:
+                ok = True
+
+            rospy.loginfo(
+                f"[Grasp] Garra {state_str} ('{named_target}'): {'OK' if ok else 'FALHOU'} "
+                f"(juntas={[round(v, 3) for v in final_vals]})"
+            )
+            return ok
         except Exception as exc:
             rospy.logwarn(f"[Grasp] Erro ao acionar garra ({state_str}): {exc}")
             return False

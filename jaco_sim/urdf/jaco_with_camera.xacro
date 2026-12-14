@@ -7,7 +7,7 @@
     
     <!-- 2. Montagem da D435 no efetuador -->
     <xacro:sensor_d435 parent="j2n6s300_link_6" name="camera">
-        <origin xyz="0.0175 0.065 -0.055" rpy="0 1.7453 1.5708" />  
+        <origin xyz="-0.0150 0.065 0.0055" rpy="0 1.7453 1.5708" />  
     </xacro:sensor_d435>
     <!-- 2b. Frame optico padrao ROS (+Z frente, +X direita, +Y baixo) -->
     <link name="camera_color_optical_frame"/>
@@ -48,7 +48,50 @@
         </sensor>
     </gazebo>
 
-    <!-- 4. Atrito na base -->
+    <!-- 4. Pega estavel no Gazebo (gazebo_grasp_fix): quando dedos opostos tocam o objeto,
+         o plugin o prende a palma; ao abrir a garra, solta. Sem isso o ODE deixa os dedos
+         penetrarem a caixa e a ejeta ("comprimida e voou"). Pacote: ros-noetic-gazebo-grasp-plugin -->
+    <gazebo>
+        <plugin name="gazebo_grasp_fix" filename="libgazebo_grasp_fix.so">
+            <arm>
+                <arm_name>j2n6s300</arm_name>
+                <palm_link>j2n6s300_link_6</palm_link>
+                <gripper_link>j2n6s300_link_finger_1</gripper_link>
+                <gripper_link>j2n6s300_link_finger_2</gripper_link>
+                <gripper_link>j2n6s300_link_finger_3</gripper_link>
+                <gripper_link>j2n6s300_link_finger_tip_1</gripper_link>
+                <gripper_link>j2n6s300_link_finger_tip_2</gripper_link>
+                <gripper_link>j2n6s300_link_finger_tip_3</gripper_link>
+            </arm>
+            <forces_angle_tolerance>100</forces_angle_tolerance>
+            <update_rate>4</update_rate>
+            <grip_count_threshold>4</grip_count_threshold>
+            <max_grip_count>8</max_grip_count>
+            <release_tolerance>0.005</release_tolerance>
+            <disable_collisions_on_attach>false</disable_collisions_on_attach>
+            <contact_topic>__default_topic__</contact_topic>
+        </plugin>
+    </gazebo>
+
+    <!-- 4b. Atrito alto e contato rigido nos dedos -->
+    <xacro:macro name="finger_contact" params="link">
+        <gazebo reference="${link}">
+            <mu1>2.0</mu1>
+            <mu2>2.0</mu2>
+            <kp>1000000.0</kp>
+            <kd>100.0</kd>
+            <minDepth>0.001</minDepth>
+            <maxVel>0.01</maxVel>
+        </gazebo>
+    </xacro:macro>
+    <xacro:finger_contact link="j2n6s300_link_finger_1"/>
+    <xacro:finger_contact link="j2n6s300_link_finger_2"/>
+    <xacro:finger_contact link="j2n6s300_link_finger_3"/>
+    <xacro:finger_contact link="j2n6s300_link_finger_tip_1"/>
+    <xacro:finger_contact link="j2n6s300_link_finger_tip_2"/>
+    <xacro:finger_contact link="j2n6s300_link_finger_tip_3"/>
+
+    <!-- 5. Atrito na base -->
     <gazebo reference="j2n6s300_link_base">
         <mu1>100.0</mu1>
         <mu2>100.0</mu2>
