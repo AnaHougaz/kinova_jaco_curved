@@ -52,7 +52,7 @@ class WorkspaceBBox:
     max_radius_xy: float = 0.82
 
     def contains(self, pt: Optional[Sequence[float]]) -> bool:
-        if pt is None or len(pt) < 3:
+        if pt is None or np.ndim(pt) != 1 or len(pt) < 3:
             return False
         x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
         r_xy = float(np.hypot(x, y))
@@ -360,6 +360,7 @@ PLACE_XY_DEFAULT = (-0.40, 0.05)  # m (frame da base): lado livre da bancada, r~
 PLACE_TABLE_CLEARANCE = 0.012  # m: caixa solta ~1 cm acima da mesa
 PLACE_MAX_ERR = 0.03  # m: erro maximo do centro da caixa no destino para contar como colocada
 LIFT_MIN_RISE = 0.05
+CONFIRM_MIN_SCORE = 0.70  # confianca minima do detector para confirmar um alvo (caixa real: ~0.97)
 GRASP_CENTER_MAX_SHIFT = 0.04  # m: centro da tampa so substitui o centroide da ROI se estiver perto
 NBV_TARGET_MAX_SHIFT_XY = 0.05  # m: vista do NBV so atualiza o alvo se o centroide novo estiver perto
 NBV_TARGET_MAX_SHIFT_Z = 0.04  # m: a caixa real (Gazebo) precisa subir isso para contar como sucesso
@@ -1094,6 +1095,14 @@ class GazeboNBVRunner(NBVMelhorias):
             rospy.logwarn(
                 f"[Filtro Temporal] Dispersão espacial alta entre os {self.confirm_frames} frames "
                 f"(max_dev={max_dev:.3f} m > {max_spatial_spread_m:.3f} m). Descartando."
+            )
+            return None
+
+        if best_score < CONFIRM_MIN_SCORE:
+            # um falso positivo estavel (score 0.39-0.49 numa mesa vazia) passava nos 3 quadros
+            rospy.logwarn(
+                f"[Filtro Temporal] Confianca do detector baixa (max={best_score:.2f} < {CONFIRM_MIN_SCORE:.2f}). "
+                f"Descartando como falso positivo."
             )
             return None
 
@@ -2123,9 +2132,11 @@ class GazeboNBVRunner(NBVMelhorias):
             # Vistas oblíquas/distantes podem segmentar fundo junto com a caixa (no loop, uma
             # vista do NBV moveu o alvo 12 cm e jogou a tampa para z<0). So aceita a geometria
             # da vista nova se ela for consistente com a estimativa atual; senao, descarta.
-            c_new = np.asarray(decision_nbv.target_centroid_base_3d, dtype=np.float32)
+            c_raw = decision_nbv.target_centroid_base_3d
+            c_new = np.asarray(c_raw, dtype=np.float32) if c_raw is not None else np.full(3, np.nan, np.float32)
             consistent = (
-                self.workspace.contains(c_new)
+                c_raw is not None
+                and self.workspace.contains(c_new)
                 and float(np.linalg.norm(c_new[:2] - curr_target[:2])) < NBV_TARGET_MAX_SHIFT_XY
                 and abs(float(c_new[2] - curr_target[2])) < NBV_TARGET_MAX_SHIFT_Z
             )
@@ -3056,6 +3067,14 @@ class GazeboNBVRunner(NBVMelhorias):
     def run_episodes(self, n: int, jitter: bool = False) -> None:
         """Loop de N episodios (pegar -> colocar -> voltar), com reset da caixa entre eles."""
         if not self.dry_run:
+            truth = self._gazebo_box_truth_base()
+            if truth is not None and not self.workspace.contains(truth[0]):
+                rospy.logerr(
+                    f"[Reset] A caixa esta fora da area de busca ({np.round(truth[0], 3)}), provavelmente no destino "
+                    f"da colocacao. Recoloque-a antes do loop: rosrun jaco_sim sync_gazebo_lab.py <cima|lado> && "
+                    f"rosrun jaco_sim planning_scene_lab.py <cima|lado>"
+                )
+                return
             self._record_box_reset_pose()
         results = []
         for i in range(1, n + 1):
