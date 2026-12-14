@@ -6,8 +6,8 @@
     <xacro:include filename="$(find realsense2_description)/urdf/_d435.urdf.xacro" />
     
     <!-- 2. Montagem da D435 no efetuador -->
-    <xacro:sensor_d435 parent="j2n6s300_end_effector" name="camera">
-        <origin xyz="0.06 0.0 -0.08" rpy="0 0 0" />  
+    <xacro:sensor_d435 parent="j2n6s300_link_6" name="camera">
+        <origin xyz="0.0175 0.065 -0.055" rpy="0 1.7453 1.5708" />  
     </xacro:sensor_d435>
     <!-- 2b. Frame optico padrao ROS (+Z frente, +X direita, +Y baixo) -->
     <link name="camera_color_optical_frame"/>
