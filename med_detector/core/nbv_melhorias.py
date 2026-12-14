@@ -150,9 +150,11 @@ class NBVMelhorias:
     # 3) Pontuacao
     # ------------------------------------------------------------------
     @staticmethod
-    def ocr_prior(theta_deg: float, dist: float, d_opt: float = 0.42, s_d: float = 0.10) -> float:
-        """Probabilidade a priori de OCR ok. PLACEHOLDER: ajuste com dados do
-        simulador (confianca medida x angulo de incidencia x distancia)."""
+    def ocr_prior(theta_deg: float, dist: float, d_opt: float = 0.40, s_d: float = 0.06) -> float:
+        """Probabilidade a priori de OCR ok. Forma ainda heuristica (cos^2 x gaussiana).
+        Distancia ajustada ao loop de 5 episodios no cenario 'lado': vistas a 0.36-0.42 m
+        leram 0.90 (4/4); a 0.48 m leram 0.00 (2/2). Com s_d=0.10 a 0.48 m ainda pesava 0.84
+        e o NBV a escolhia; com d_opt=0.40, s_d=0.06 pesa 0.41."""
         ang = max(np.cos(np.radians(theta_deg)), 0.0) ** 2
         return float(ang * np.exp(-0.5 * ((dist - d_opt) / s_d) ** 2))
 

@@ -56,7 +56,13 @@
 | Pega → colocação → retorno (`--grasp-only`) | `cima` | Colocada a **1,5 cm** do destino, inclinação 0°, Home OK |
 | Pipeline completo (percepção → pega) | `cima` | Erro da percepção **1,8 cm**; OCR 0,57 → **0,82** após a aproximação; caixa subiu +18,4 cm |
 | Pipeline completo com NBV | `lado` | OCR **0,00 → 0,86** com **1** vista do NBV; erro do eixo de pinça **4°** |
-| Loop de 5 episódios (antes das últimas correções) | `lado` | 1/5 episódios executados: o NBV leu 0,00 e uma vista inconsistente moveu o alvo 16,9 cm; episódios 2–5 pararam no Home. As duas falhas foram corrigidas; a revalidação está pendente. |
+| Loop de 5 episódios (v1) | `lado` | detecção **5/5** · OCR confirmado **3/5** · pega **1/5** · colocação **0/5** (3,8 cm > 3 cm) · Home **5/5** · erro médio da percepção **2,5 cm** · ~212 s/episódio |
+
+**O que o loop v1 mostrou, e o que foi mudado em seguida** (a revalidação está pendente):
+* **Viés do centro da caixa:** o centróide da ROI ficou ~2,5 cm deslocado para o lado da câmera em 5 de 5 episódios, porque é puxado pela face lateral visível. Numa caixa de 6 cm isso faz os dedos fecharem ao lado. → A pega passou a usar o centro do retângulo da tampa (Seção 3.7a).
+* **Orientação da garra:** com yaw em passos de 30°, a melhor orientação podia ficar ~25° torta, e um dedo caía sobre a tampa (caixa empurrada 7 cm e girada 30°). → Yaw em passos de 5°, exigindo primeiro um alinhamento de até 12°.
+* **Distância do OCR:** vistas a 0,36–0,42 m leram 0,90 (4/4) e a 0,48 m leram 0,00 (2/2). → O prior de distância foi ajustado para $d_{	ext{opt}}=0{,}40$, $s_d=0{,}06$.
+* **Segurança:** num episódio, uma leitura fraca (0,38) produziu um nome errado e a pega seguiu mesmo assim. → Agora o robô **só pega com o rótulo confirmado** (padrão; `--no-require-ocr` desliga) e o registro só guarda o medicamento quando confirmado.
 
 > 📷 **[FOTO 2: gráfico de resultados do loop]** Taxas de sucesso por etapa geradas a partir de `outputs/nbv/gazebo_nbv_episodios.json`.
 <!-- ![Resultados do loop](docs/images/pipeline/02_resultados_loop.png) -->
@@ -301,8 +307,8 @@ U = 1{,}0\cdot\underbrace{P_{\text{OCR}}(\theta,D)\,\big(0{,}5+0{,}5\,\nu\big)}_
 \;+\; 0{,}3\cdot\underbrace{\min\Big(\tfrac{\sigma_{\min}(q)}{\sigma_{\text{ref}}},\,1\Big)}_{\text{manipulabilidade}}
 $$
 
-* **Prior de legibilidade do OCR:** a leitura é melhor de frente ($\theta$ pequeno) e perto da distância ótima.
-  $$P_{\text{OCR}}(\theta, D) = \cos^2\theta\;\exp\!\Big(-\frac{(D-0{,}42)^2}{2\cdot 0{,}10^2}\Big)$$
+* **Prior de legibilidade do OCR:** a leitura é melhor de frente ($\theta$ pequeno) e perto da distância ótima. A distância foi ajustada aos episódios do loop v1: 0,36–0,42 m leu 4/4 e 0,48 m leu 0/2.
+  $$P_{\text{OCR}}(\theta, D) = \cos^2\theta\;\exp\!\Big(-\frac{(D-0{,}40)^2}{2\cdot 0{,}06^2}\Big)$$
 * **Novidade:** premia ângulos ainda não vistos. $\delta$ é a menor separação angular entre o raio da nova vista e os raios das vistas já visitadas.
   $$\nu = 1-e^{-\delta/0{,}35}$$
 * **Termos cinemáticos:** $c(q)$ é o custo anti-contorção da Seção 3.5, e $\sigma_{\min}$ satura em $\sigma_{\text{ref}}$ (mais que o saudável não ganha pontos).
@@ -335,14 +341,15 @@ A pega foi a etapa que exigiu mais engenharia. Os detalhes abaixo explicam **por
 * **Eixo de pinça** (o lado menor da tampa, ao longo do qual os dedos fecham). Usa-se o **retângulo de área mínima** dos pontos do topo ($z > z_{p95} - 1{,}2$ cm), com extensões robustas por percentis:
   $$\alpha^\star = \arg\min_{\alpha\in[0°,90°)} E_u(\alpha)\,E_v(\alpha),\qquad E_u(\alpha) = P_{97}(\mathbf{x}\!\cdot\!\hat{\mathbf{u}}_\alpha) - P_3(\mathbf{x}\!\cdot\!\hat{\mathbf{u}}_\alpha).$$
   O eixo de pinça é a direção do lado menor. A PCA simples foi abandonada porque os pixels "voadores" da borda de trás se espalham ao longo do raio de visão da câmera e puxavam o eixo: num episódio real o erro foi de ~70° e a caixa girou 54° na garra. Com o retângulo, o erro medido foi de **4°**.
+* **Centro da caixa:** é o centro desse mesmo retângulo, $\mathbf{c} = \tfrac12(P_3+P_{97})$ ao longo dos dois eixos, e não o centróide da ROI. O centróide é puxado para as faces laterais visíveis: no loop v1 ficou ~2,5 cm deslocado para o lado da câmera em todos os episódios. O centro da tampa só é usado se estiver a menos de 4 cm do centróide.
 * **Altura da tampa:** $z_{\text{tampa}} = P_{97}(z)$ dos pontos. O centróide da ROI fica puxado para as faces laterais visíveis: no cenário `lado`, "centróide + meia altura" dava 6,8 cm, contra 9,0 cm reais.
 
 #### (b) Orientação da garra
 
-A busca percorre inclinações (*tilt*) de 0° (pega vertical) até 60°, e de 65° a 95° como alternativa, com *yaw* a cada 30°. Para cada orientação, a direção de fechamento dos dedos, medida pelo TF entre o dedo 1 e o ponto médio dos dedos 2 e 3, é levada ao mundo, $\hat{\mathbf{c}}_w$. A orientação só é aceita se estiver alinhada ao eixo de pinça $\hat{\mathbf{a}}$:
+A busca percorre inclinações (*tilt*) de 0° (pega vertical) até 60°, e de 65° a 95° como alternativa. Com o eixo de pinça conhecido, o *yaw* é amostrado a cada 5° e só entram os alinhados (primeiro até 12°, depois até 25°, e por último orientação livre). Para cada orientação, a direção de fechamento dos dedos, medida pelo TF entre o dedo 1 e o ponto médio dos dedos 2 e 3, é levada ao mundo, $\hat{\mathbf{c}}_w$. A orientação só é aceita se estiver alinhada ao eixo de pinça $\hat{\mathbf{a}}$:
 
 $$
-|\hat{\mathbf{c}}_w\cdot\hat{\mathbf{a}}| \ge \cos 25°.
+|\hat{\mathbf{c}}_w\cdot\hat{\mathbf{a}}| \ge \cos 12° \quad(\text{depois } \cos 25°).
 $$
 
 Entre as orientações com IK válido, escolhe-se a de menor $c(q) - 25\,\sigma_{\min}$. A mesma orientação é mantida na pré-pega, na descida e na elevação, para que o punho não gire no meio do movimento.
@@ -515,6 +522,7 @@ PYTHONUNBUFFERED=1 PYTHONPATH="$PYTHONPATH:.:core" stdbuf -oL -eL python3 -u cor
 | `--place-xy X Y` | destino da caixa no frame da base (padrão `-0.40 0.05`) |
 | `--no-place` | termina após a elevação |
 | `--max-nbv-views K` | máximo de vistas do NBV (`0` desliga o NBV: grupo de controle) |
+| `--no-require-ocr` | pega mesmo sem confirmar o rótulo (por padrão o robô **só pega com o rótulo confirmado**) |
 | `--ocr-conf-thresh C` | limiar de confiança do OCR que dispara o NBV (padrão 0,65) |
 | `--calibrate-sigma` | imprime os percentis de $\sigma_{\min}$ e sai |
 
@@ -554,7 +562,7 @@ rosrun jaco_perception calibrar_handeye.py
 
 Estes pontos precisam ser tratados ou declarados antes de qualquer publicação:
 
-1. **$P_{\text{OCR}}(\theta, D)$ é um placeholder.** A forma $\cos^2\theta$ e a gaussiana centrada em 0,42 m foram escolhidas à mão, não medidas. *Próximo passo:* medir no simulador a confiança do OCR em função de ângulo e distância e ajustar a curva.
+1. **$P_{\text{OCR}}(\theta, D)$ ainda é heurístico.** A forma $\cos^2\theta$ foi escolhida à mão. A parte da distância foi ajustada com apenas 6 vistas do loop v1. *Próximo passo:* medir no simulador a confiança do OCR em função de ângulo e distância e ajustar a curva.
 2. **O NBV não mantém uma crença sobre a face do rótulo.** As faces candidatas entram com a mesma prioridade a priori. Uma vista sem leitura não reduz explicitamente a probabilidade daquela face; a "novidade" só afasta de ângulos já vistos. Num episódio do loop, o NBV escolheu o cone da tampa ($\theta=0$, ao longo de uma normal estimada inclinada), onde o rótulo não estava. *Próximo passo:* uma distribuição sobre as faces, atualizada a cada vista, com escolha por **ganho de informação esperado**.
 3. **O cenário `lado` pode favorecer o método.** Os cones laterais começam pela face voltada para a base, e é nessa face que o rótulo está. *Próximo passo:* testar com o rótulo nas outras faces.
 4. **A fusão do OCR é pelo máximo** entre vistas, não uma fusão probabilística.

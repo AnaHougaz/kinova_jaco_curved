@@ -360,6 +360,7 @@ PLACE_XY_DEFAULT = (-0.40, 0.05)  # m (frame da base): lado livre da bancada, r~
 PLACE_TABLE_CLEARANCE = 0.012  # m: caixa solta ~1 cm acima da mesa
 PLACE_MAX_ERR = 0.03  # m: erro maximo do centro da caixa no destino para contar como colocada
 LIFT_MIN_RISE = 0.05
+GRASP_CENTER_MAX_SHIFT = 0.04  # m: centro da tampa so substitui o centroide da ROI se estiver perto
 NBV_TARGET_MAX_SHIFT_XY = 0.05  # m: vista do NBV so atualiza o alvo se o centroide novo estiver perto
 NBV_TARGET_MAX_SHIFT_Z = 0.04  # m: a caixa real (Gazebo) precisa subir isso para contar como sucesso
 
@@ -648,7 +649,12 @@ class GazeboNBVRunner(NBVMelhorias):
             # pelos pixels "voadores" da borda de tras, que se espalham ao longo do raio de visao
             # da camera (no episodio real o eixo saiu ~70 graus errado e a caixa girou 54 graus).
             minor, ratio = self._min_area_rect_minor_axis(top)
-            if minor is None or ratio < 1.15:  # tampa quase quadrada: sem eixo preferencial
+            if minor is None:
+                return
+            # centro da TAMPA: o centroide da ROI e puxado para as faces laterais visiveis
+            # (no loop 'lado' ficou ~2.5 cm deslocado para o lado da camera, em 5/5 episodios)
+            self._box_center_xy_est = self._min_area_rect_center(top, minor)
+            if ratio < 1.15:  # tampa quase quadrada: sem eixo preferencial
                 return
             self._pinch_axis_pca = np.array([minor[0], minor[1], 0.0])
             self._pinch_axis_ratio = ratio
@@ -673,6 +679,16 @@ class GazeboNBVRunner(NBVMelhorias):
         _, u, v, eu, ev = best
         short, long_ = (u, ev / max(eu, 1e-6)) if eu < ev else (v, eu / max(ev, 1e-6))
         return short / (float(np.linalg.norm(short)) + 1e-9), float(long_)
+
+    @staticmethod
+    def _min_area_rect_center(xy: np.ndarray, minor: np.ndarray) -> np.ndarray:
+        """Centro do retangulo (meio das extensoes p3..p97 ao longo dos eixos menor e maior)."""
+        u = np.asarray(minor[:2], dtype=float)
+        v = np.array([-u[1], u[0]])
+        pu, pv = xy @ u, xy @ v
+        cu = 0.5 * (np.percentile(pu, 3) + np.percentile(pu, 97))
+        cv = 0.5 * (np.percentile(pv, 3) + np.percentile(pv, 97))
+        return cu * u + cv * v
 
     def _estimate_box_dimensions(self, pc: Any) -> Tuple[float, float, float]:
         pts = getattr(pc, "points_base", None)
@@ -2092,7 +2108,7 @@ class GazeboNBVRunner(NBVMelhorias):
 
             step_idx = start_step_idx + view_iter
             keys = ("estimated_box_size", "_pinch_axis_pca", "_pinch_axis_ratio", "_box_top_z_est",
-                    "estimated_label_normal")
+                    "_box_center_xy_est", "estimated_label_normal")
             saved_geom = {k: getattr(self, k, None) for k in keys}
             decision_nbv = self.observe_and_decide(step_idx=step_idx)
             episode_log.append(asdict(decision_nbv))
@@ -2161,6 +2177,21 @@ class GazeboNBVRunner(NBVMelhorias):
 
         # passo de 30 graus: com solver numerico cada falha custa o timeout inteiro (0.05 s)
         yaws = tuple(float(y) for y in range(-180, 180, 30))
+        closing_ee = self._gripper_closing_axis_ee() if pinch_axis_world is not None else None
+        if closing_ee is not None:
+            # yaws a cada 5 graus, so os alinhados ao eixo de pinca, do mais alinhado ao menos:
+            # com passo de 30 graus a melhor opcao podia ficar ~25 graus torta e, numa caixa de
+            # 6 cm, um dos dedos 2/3 caia em cima da tampa (caixa empurrada 7 cm e girada 30 graus)
+            aligned = []
+            for y in range(-180, 180, 5):
+                c_w = Rot.from_quat(top_down_quaternion_xyzw(float(y))).apply(closing_ee)[:2]
+                nc = float(np.linalg.norm(c_w))
+                if nc < 0.3:
+                    continue
+                mis = float(np.degrees(np.arccos(min(1.0, abs(float(np.dot(c_w / nc, pinch_axis_world[:2])))))))
+                if mis <= max_pinch_misalign_deg:
+                    aligned.append((mis, float(y)))
+            yaws = tuple(y for _, y in sorted(aligned))
         tilts_deg = tuple(float(t) for t in np.arange(min_tilt_deg, max_tilt_deg + 0.1, 5.0))
         phi = float(np.arctan2(pos[1], pos[0]))
         rad_out = np.array([np.cos(phi), np.sin(phi), 0.0])
@@ -2177,7 +2208,6 @@ class GazeboNBVRunner(NBVMelhorias):
         best = None  # (score, q_adj, tilt, mode_name, yaw, z_axis_world)
         n_ik_fail = 0
         n_filtro = 0
-        closing_ee = self._gripper_closing_axis_ee() if pinch_axis_world is not None else None
         cos_pinch = float(np.cos(np.radians(max_pinch_misalign_deg)))
         n_pinch_skip = 0
         mode_axes = {"vertical": (tang, 0.0)}
@@ -2292,16 +2322,17 @@ class GazeboNBVRunner(NBVMelhorias):
         """Pega por cima/pouco inclinada (0..60 graus) primeiro; inclinada/lateral (65..95) como fallback.
         Na escolha inicial (sem `prefer`) exige os dedos fechando no lado menor da caixa."""
         pinch = self._box_pinch_axis_world() if prefer is None else None
-        attempts = [pinch, None] if pinch is not None else [None]
-        for pinch_axis in attempts:
+        # alinhamento estrito primeiro (12 graus), depois tolerante (25), depois livre
+        attempts = [(pinch, 12.0), (pinch, 25.0), (None, 25.0)] if pinch is not None else [(None, 25.0)]
+        for pinch_axis, mis_deg in attempts:
             best = self._solve_6dof_grasp_ik(
                 pos, min_tilt_deg=GRASP_TILT_PRIMARY[0], max_tilt_deg=GRASP_TILT_PRIMARY[1],
-                prefer=prefer, pinch_axis_world=pinch_axis,
+                prefer=prefer, pinch_axis_world=pinch_axis, max_pinch_misalign_deg=mis_deg,
             )
             if best is None:
                 best = self._solve_6dof_grasp_ik(
                     pos, min_tilt_deg=GRASP_TILT_FALLBACK[0], max_tilt_deg=GRASP_TILT_FALLBACK[1],
-                    pinch_axis_world=pinch_axis,
+                    pinch_axis_world=pinch_axis, max_pinch_misalign_deg=mis_deg,
                 )
             if best is not None:
                 if pinch_axis is None and pinch is not None:
@@ -2793,6 +2824,23 @@ class GazeboNBVRunner(NBVMelhorias):
                 f"dz={(cz - c_true[2]) * 100:+.1f} cm | tampa real z={c_true[2] + 0.5 * ext_true[2]:.3f}, "
                 f"medida nos pontos z={getattr(self, '_box_top_z_est', float('nan')):.3f}"
             )
+        c_top = getattr(self, "_box_center_xy_est", None)
+        if c_top is not None:
+            shift = float(np.hypot(c_top[0] - cx, c_top[1] - cy))
+            if shift < GRASP_CENTER_MAX_SHIFT:
+                rospy.loginfo(
+                    f"[Grasp] Centro da tampa (retangulo) em ({c_top[0]:.3f}, {c_top[1]:.3f}): "
+                    f"corrige o centroide da ROI em {shift * 100:.1f} cm"
+                )
+                cx, cy = float(c_top[0]), float(c_top[1])
+            else:
+                rospy.logwarn(f"[Grasp] Centro da tampa {shift * 100:.1f} cm longe do centroide; ignorando.")
+            if truth is not None:
+                rospy.loginfo(
+                    f"[Gazebo Truth] erro do centro usado na pega: "
+                    f"{np.hypot(cx - truth[0][0], cy - truth[0][1]) * 100:.1f} cm"
+                )
+                self._ep["erro_centro_pega_cm"] = round(float(np.hypot(cx - truth[0][0], cy - truth[0][1])) * 100, 2)
         grasp_pos = [cx, cy, max(cz + self.grasp_z_offset, 0.045)]
         r_box = float(np.hypot(cx, cy))
         rospy.loginfo(f"[Grasp] Alvo r_xy={r_box:.3f} m (envelope mapeado no diag_ik: r_xy ~0.42 m)")
@@ -3055,14 +3103,18 @@ class GazeboNBVRunner(NBVMelhorias):
         self._ep = {"detectou": False, "ocr_ok": False, "nbv_acionado": False, "pegou": False,
                     "colocou": False, "voltou_home": False}
         self._last_grasp = None
+        for k in ("_pinch_axis_pca", "_box_top_z_est", "_box_center_xy_est"):
+            setattr(self, k, None)
+        self._pinch_axis_ratio = 0.0
         t_start = rospy.get_time()
         try:
             self._run_episode_body()
         finally:
             self._ep["tempo_s"] = round(rospy.get_time() - t_start, 1)
-            self._ep["medicamento"] = self.best_episode_drug
-            self._ep["ocr_conf"] = round(float(self.best_episode_ocr_conf), 3)
             self._ep["ocr_ok"] = bool(self.best_episode_ocr_conf >= self.ocr_conf_thresh)
+            self._ep["medicamento"] = self.best_episode_drug if self._ep["ocr_ok"] else None
+            self._ep["melhor_leitura_nao_confirmada"] = None if self._ep["ocr_ok"] else self.best_episode_drug
+            self._ep["ocr_conf"] = round(float(self.best_episode_ocr_conf), 3)
         return dict(self._ep)
 
     def _grasp_place_return(self, cx: float, cy: float, cz: float) -> None:
@@ -3101,6 +3153,7 @@ class GazeboNBVRunner(NBVMelhorias):
             )
             self.estimated_box_size = ext_true
             self._box_top_z_est = float(c_true[2] + 0.5 * ext_true[2])
+            self._box_center_xy_est = np.array([c_true[0], c_true[1]], dtype=float)
             self._pinch_axis_pca = pinch_true
             self._pinch_axis_ratio = 0.0
             cx, cy, cz = [float(v) for v in c_true]
@@ -3171,6 +3224,9 @@ class GazeboNBVRunner(NBVMelhorias):
                 f"[Encerrado] --require-ocr ativo e rótulo não confirmado após NBV "
                 f"(OCR_fundido={self.best_episode_drug}, conf={self.best_episode_ocr_conf:.2f} < {self.ocr_conf_thresh:.2f})."
             )
+            # nao entrega um medicamento nao identificado: volta ao Home
+            rospy.loginfo("\n==================== ETAPA 6: RETORNO À POSIÇÃO INICIAL ====================")
+            self._ep["voltou_home"] = bool(self.go_to_home_ready_pose())
         else:
             self._grasp_place_return(cx, cy, cz)
 
@@ -3211,7 +3267,10 @@ def main() -> None:
     parser.add_argument("--randomize-target", action="store_true", help="Sorteia posição inicial aleatória do alvo na bancada.")
     parser.add_argument("--grasp-z-offset", type=float, default=0.02, help="Offset vertical (m) acima do centroide na pega.")
     parser.add_argument("--score-thresh", type=float, default=0.20, help="Limiar mínimo de detecção no Gazebo.")
-    parser.add_argument("--require-ocr", action="store_true", help="Exige confirmação do nome no OCR antes de fechar a garra.")
+    parser.add_argument("--require-ocr", dest="require_ocr", action="store_true", default=True,
+                        help="(padrao) So pega a caixa se o nome do medicamento foi confirmado pelo OCR.")
+    parser.add_argument("--no-require-ocr", dest="require_ocr", action="store_false",
+                        help="Pega mesmo sem confirmar o rotulo (apenas para testar a manipulacao).")
     parser.add_argument("--dry-run", action="store_true", help="Não movimenta o braço nem a garra via MoveIt.")
     parser.add_argument("--use-wbf", action="store_true", help="Ativa WBF/TTA na detecção.")
     parser.add_argument(
