@@ -6,7 +6,7 @@ title: "Mapa Geral"
 
 Conecta os comandos do **Host Ubuntu** com os nós dentro do container **`kinova_hardware`** (ROS Noetic), seus efeitos no **Gazebo / MoveIt / RViz** e os artefatos gerados.
 
-> **Notas:** [[ESTADO|Estado]] | [[contratos|Contratos]] | [[open|Comandos]]
+> **Notas:** [[open|Comandos]]
 
 ---
 

@@ -965,8 +965,42 @@ class GazeboNBVRunner(NBVMelhorias):
             score_thresh=score_thresh, use_wbf=self.use_wbf
         )
         for det in dets:
+            det.bbox_level = list(det.bbox_xyxy)  # na imagem nivelada: e nela que o OCR recorta
             det.bbox_xyxy = map_bbox_back_to_raw(det.bbox_xyxy, M_inv, w, h)
         return dets, roll_deg
+
+    _BOX_GEOMETRY_KEYS = ("_pinch_axis_pca", "_pinch_axis_ratio", "_box_top_z_est", "_box_center_xy_est")
+
+    def _box_geometry(self) -> dict:
+        return {k: getattr(self, k, None) for k in self._BOX_GEOMETRY_KEYS}
+
+    def _set_box_geometry(self, geom: dict) -> None:
+        for k, v in geom.items():
+            setattr(self, k, v)
+
+    @staticmethod
+    def _select_tracked_item(items: List[Any], target_3d: Sequence[float], T_base_cam: np.ndarray) -> Optional[Any]:
+        """
+        Associa as deteccoes do quadro ao alvo em curso: projeta o alvo 3D na imagem e fica com a
+        deteccao que o contem e cujo centro esta mais perto dele. A escolha e feita em pixels porque
+        o centroide 3D da ROI se desloca quando a bbox inclui mesa ou garra. None = alvo nao visto.
+        """
+        T_cam_base = np.linalg.inv(np.asarray(T_base_cam, dtype=float))
+        pc = T_cam_base[:3, :3] @ np.asarray(target_3d, dtype=float) + T_cam_base[:3, 3]
+        if pc[2] <= 1e-3:
+            return None
+        intr = cfg.CAMERA_INTRINSICS
+        u = intr["fx"] * pc[0] / pc[2] + intr["cx"]
+        v = intr["fy"] * pc[1] / pc[2] + intr["cy"]
+        best, best_d = None, float("inf")
+        for item in items:
+            x1, y1, x2, y2 = item[0].bbox_xyxy
+            if not (x1 <= u <= x2 and y1 <= v <= y2):
+                continue
+            d = float(np.hypot(0.5 * (x1 + x2) - u, 0.5 * (y1 + y2) - v))
+            if d < best_d:
+                best, best_d = item, d
+        return best
 
     def detect_workspace_targets(
         self,
@@ -987,7 +1021,11 @@ class GazeboNBVRunner(NBVMelhorias):
 
         cam_pos = T_base_cam[:3, 3]
         valid_items: List[Tuple[Any, np.ndarray, Tuple[float, float, float], Optional[np.ndarray]]] = []
+        # _estimate_box_dimensions grava a geometria em self: sem isolar, a ULTIMA deteccao do quadro
+        # (ex.: a propria garra vista como "caixa") sobrescrevia tampa/eixo/centro do alvo.
+        geom_before = self._box_geometry()
         for det in dets:
+            self._set_box_geometry(geom_before)
             try:
                 pc = extract_roi_pointcloud(
                     rgb=rgb,
@@ -998,11 +1036,13 @@ class GazeboNBVRunner(NBVMelhorias):
                 if self.workspace.contains(pc.centroid_base):
                     dims = self._estimate_box_dimensions(pc)
                     normal = self._estimate_surface_normal(pc, cam_pos)
+                    det.geometry = self._box_geometry()
                     valid_items.append((det, pc.centroid_base, dims, normal))
             except Exception:
                 continue
 
         valid_items.sort(key=lambda item: item[0].score, reverse=True)
+        self._set_box_geometry(valid_items[0][0].geometry if valid_items else geom_before)
         return valid_items
 
     def _log_cell_diagnostics(self, guard: GuardPose, rgb: np.ndarray, depth: np.ndarray) -> None:
@@ -2119,7 +2159,7 @@ class GazeboNBVRunner(NBVMelhorias):
             keys = ("estimated_box_size", "_pinch_axis_pca", "_pinch_axis_ratio", "_box_top_z_est",
                     "_box_center_xy_est", "estimated_label_normal")
             saved_geom = {k: getattr(self, k, None) for k in keys}
-            decision_nbv = self.observe_and_decide(step_idx=step_idx)
+            decision_nbv = self.observe_and_decide(step_idx=step_idx, target_3d=curr_target)
             episode_log.append(asdict(decision_nbv))
             latest_decision = decision_nbv
 
@@ -2672,12 +2712,23 @@ class GazeboNBVRunner(NBVMelhorias):
             rospy.logwarn(f"[Grasp] Erro ao acionar garra ({state_str}): {exc}")
             return False
 
-    def observe_and_decide(self, step_idx: int):
+    def observe_and_decide(self, step_idx: int, target_3d: Optional[Sequence[float]] = None):
         rgb, depth = self.wait_for_frames()
         T_base_cam, _ = self.lookup_transforms()
         self.controller.T_base_cam = T_base_cam
 
+        geom_before = self._box_geometry()
         valid_items = self.detect_workspace_targets(rgb, depth, T_base_cam)
+        if target_3d is not None and valid_items:
+            tracked = self._select_tracked_item(valid_items, target_3d, T_base_cam)
+            if len(valid_items) > 1 or tracked is None:
+                rospy.loginfo(
+                    f"[Alvo] {len(valid_items)} deteccoes no quadro; "
+                    + ("nenhuma corresponde ao alvo" if tracked is None
+                       else f"usando {tracked[0].label_name} ({tracked[0].score:.2f}) em {np.round(tracked[1], 3)}")
+                )
+            valid_items = [] if tracked is None else [tracked]
+            self._set_box_geometry(geom_before if tracked is None else tracked[0].geometry)
         detections = [item[0] for item in valid_items]
         if valid_items:
             self.estimated_box_size = valid_items[0][2]
@@ -2689,7 +2740,8 @@ class GazeboNBVRunner(NBVMelhorias):
         best_conf = 0.0
         best_drug = None
         for det in detections:
-            x1, y1, x2, y2 = [int(round(v)) for v in det.bbox_xyxy]
+            # bbox_xyxy esta na imagem bruta; recortar rgb_upright com ela cortava o rotulo ao meio
+            x1, y1, x2, y2 = [int(round(v)) for v in det.bbox_level]
             pad_x = int(0.10 * max(1, x2 - x1))
             pad_y = int(0.10 * max(1, y2 - y1))
             crop = rgb_upright[
@@ -3188,7 +3240,7 @@ class GazeboNBVRunner(NBVMelhorias):
         self._ep["detectou"] = True
         T_bc_1, _ = self.lookup_transforms()
         visited_cam_positions.append(T_bc_1[:3, 3].copy())
-        decision_1 = self.observe_and_decide(step_idx=1)
+        decision_1 = self.observe_and_decide(step_idx=1, target_3d=self.memorized_target_3d)
         episode_log.append(asdict(decision_1))
 
         cx, cy, cz = [float(v) for v in self.memorized_target_3d]
@@ -3212,7 +3264,7 @@ class GazeboNBVRunner(NBVMelhorias):
         T_bc_2, _ = self.lookup_transforms()
         visited_cam_positions.append(T_bc_2[:3, 3].copy())
 
-        decision_latest = self.observe_and_decide(step_idx=2)
+        decision_latest = self.observe_and_decide(step_idx=2, target_3d=(cx, cy, cz))
         episode_log.append(asdict(decision_latest))
         rospy.loginfo(
             f"[Visão Aproximada] classe={decision_latest.target_class} | OCR={decision_latest.matched_drug} "

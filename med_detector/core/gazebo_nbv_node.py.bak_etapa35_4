@@ -1364,11 +1364,16 @@ class GazeboNBVRunner(NBVMelhorias):
         best_score = float("inf")
         best_desc = ""
 
-        for dist in (0.32, 0.36, 0.28):
-            for el_deg in (50.0, 62.0, 40.0):
+        n_geom_skip = 0
+        n_ik_fail = 0
+        n_anti_fail = 0
+        n_ok = 0
+
+        for dist in (0.38, 0.42, 0.46, 0.35):
+            for el_deg in (58.0, 66.0, 50.0, 72.0):
                 el_rad = np.radians(el_deg)
                 horiz = dist * float(np.cos(el_rad))
-                for az_off in (0.0, 25.0, -25.0, 50.0, -50.0):
+                for az_off in (0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0):
                     az = front_az + np.radians(az_off)
                     cam_pos = np.array(
                         [
@@ -1379,7 +1384,8 @@ class GazeboNBVRunner(NBVMelhorias):
                         dtype=np.float32,
                     )
                     r_xy = float(np.hypot(cam_pos[0], cam_pos[1]))
-                    if not (0.18 <= r_xy <= 0.78) or cam_pos[2] < 0.20:
+                    if not (0.18 <= r_xy <= 0.78) or cam_pos[2] < 0.24:
+                        n_geom_skip += 1
                         continue
 
                     T_look = look_at_pose_base(cam_pos, tgt)
@@ -1391,6 +1397,10 @@ class GazeboNBVRunner(NBVMelhorias):
                             dtype=np.float32,
                         )
                         T_ee = (T_look @ R_z) @ T_cam_ee
+                        if float(T_ee[2, 3]) < float(tgt[2]) + 0.11:
+                            n_geom_skip += 1
+                            continue
+
                         pg = PoseStamped()
                         pg.header.frame_id = self.base_frame
                         pg.header.stamp = rospy.Time.now()
@@ -1398,19 +1408,26 @@ class GazeboNBVRunner(NBVMelhorias):
 
                         ik_joints = self._solve_ik_fast(pg, seed_joints=curr_q)
                         if ik_joints is None:
+                            n_ik_fail += 1
                             continue
                         ok_anti, sigma_min, kin_cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
                         if not ok_anti:
+                            n_anti_fail += 1
                             continue
 
+                        n_ok += 1
                         score = kin_cost + 0.015 * abs(roll_deg) + 0.5 * abs(az_off) / 25.0
                         if score < best_score:
                             best_score = score
                             best_q_adj = [float(v) for v in q_adj]
                             best_cam_pos = cam_pos
                             best_desc = f"d={dist:.2f}m, elev={el_deg:.0f}°, az_off={az_off:+.0f}°, roll={roll_deg:+.0f}°, sigma={sigma_min:.3f}"
-                if best_q_adj is not None and dist == 0.32:
+                if best_q_adj is not None and dist <= 0.42:
                     break
+
+        rospy.loginfo(
+            f"[Approach Search] validas={n_ok} | geom_skip={n_geom_skip} | ik_fail={n_ik_fail} | anti_fail={n_anti_fail}"
+        )
 
         if best_q_adj is None or best_cam_pos is None:
             rospy.logerr("[Approach] Nenhuma pose de aproximação viável encontrada pelo IK/SVD.")
@@ -1670,83 +1687,89 @@ class GazeboNBVRunner(NBVMelhorias):
                 f"xyz=({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
             )
             return True
+        if self.ik_srv is None:
+            rospy.logerr(f"[{label}] /compute_ik indisponivel; nao ha como resolver a pega.")
+            return False
+
+        from scipy.spatial.transform import Rotation as Rot
 
         curr_q = list(self.move_group.get_current_joint_values())
-        yaw_candidates = (0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0)
+        yaws = (0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0)
+        tilts_deg = (0.0, 5.0, 10.0, 15.0, 20.0, 25.0)
+        phi = float(np.arctan2(pos[1], pos[0]))
+        tang = np.array([-np.sin(phi), np.cos(phi), 0.0])  # eixo tangencial na base
 
-        best_q_adj: Optional[List[float]] = None
-        best_cost = float("inf")
-        best_yaw = 0.0
+        best = None  # (cost, q_adj, tilt, sign, yaw)
+        for tilt in tilts_deg:
+            signs = (1.0,) if tilt == 0.0 else (1.0, -1.0)
+            for sign in signs:
+                for yaw in yaws:
+                    q_top = top_down_quaternion_xyzw(yaw)
+                    R = Rot.from_rotvec(np.radians(sign * tilt) * tang) * Rot.from_quat(q_top)
+                    quat = R.as_quat()
 
-        for yaw_deg in yaw_candidates:
-            quat = top_down_quaternion_xyzw(yaw_deg)
-            pose_goal = PoseStamped()
-            pose_goal.header.frame_id = self.base_frame
-            pose_goal.header.stamp = rospy.Time.now()
-            pose_goal.pose.position.x = float(pos[0])
-            pose_goal.pose.position.y = float(pos[1])
-            pose_goal.pose.position.z = float(pos[2])
-            pose_goal.pose.orientation.x = float(quat[0])
-            pose_goal.pose.orientation.y = float(quat[1])
-            pose_goal.pose.orientation.z = float(quat[2])
-            pose_goal.pose.orientation.w = float(quat[3])
+                    pose_goal = PoseStamped()
+                    pose_goal.header.frame_id = self.base_frame
+                    pose_goal.header.stamp = rospy.Time.now()
+                    pose_goal.pose.position.x = float(pos[0])
+                    pose_goal.pose.position.y = float(pos[1])
+                    pose_goal.pose.position.z = float(pos[2])
+                    pose_goal.pose.orientation.x = float(quat[0])
+                    pose_goal.pose.orientation.y = float(quat[1])
+                    pose_goal.pose.orientation.z = float(quat[2])
+                    pose_goal.pose.orientation.w = float(quat[3])
 
-            if self.ik_srv is not None:
-                ik_joints = self._solve_ik_fast(pose_goal, seed_joints=curr_q)
-                if ik_joints is not None:
-                    ok_anti, _, cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
-                    if ok_anti and cost < best_cost:
-                        best_cost = cost
-                        best_q_adj = [float(v) for v in q_adj]
-                        best_yaw = yaw_deg
+                    ik_joints = self._solve_ik_fast(pose_goal, seed_joints=curr_q)
+                    if ik_joints is None:
+                        continue
+                    ok, _, cost, q_adj = self.evaluate_ik_anti_contortion(ik_joints, curr_q)
+                    if ok and (best is None or cost < best[0]):
+                        best = (cost, [float(v) for v in q_adj], tilt, sign, yaw)
+            if best is not None:
+                break  # menor inclinacao que funcionou; nao procura inclinacoes maiores
 
-        if best_q_adj is not None:
-            rospy.loginfo(
-                f"[{label}] IK sem contorção (yaw={best_yaw:+.0f}°, custo={best_cost:.2f}) -> "
+        if best is None:
+            rospy.logerr(
+                f"[{label}] Nenhuma orientacao com tilt <= 25 graus alcanca "
                 f"xyz=({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
             )
-            return self.move_joints_safe(best_q_adj, label=label)
+            return False
 
-        quat = top_down_quaternion_xyzw(0.0)
-        pose_goal = PoseStamped()
-        pose_goal.header.frame_id = self.base_frame
-        pose_goal.header.stamp = rospy.Time.now()
-        pose_goal.pose.position.x = float(pos[0])
-        pose_goal.pose.position.y = float(pos[1])
-        pose_goal.pose.position.z = float(pos[2])
-        pose_goal.pose.orientation.x = float(quat[0])
-        pose_goal.pose.orientation.y = float(quat[1])
-        pose_goal.pose.orientation.z = float(quat[2])
-        pose_goal.pose.orientation.w = float(quat[3])
-
-        pose_fb = PoseStamped()
-        pose_fb.header = pose_goal.header
-        pose_fb.pose = compensate_ik_pose(pose_goal.pose)
-        self.move_group.set_start_state_to_current_state()
-        self.move_group.set_pose_target(pose_fb)
-        ok = self.move_group.go(wait=True)
-        self.move_group.stop()
-        self.move_group.clear_pose_targets()
-        rospy.sleep(0.12)
-        return bool(ok)
+        rospy.loginfo(
+            f"[{label}] tilt={best[2]:.0f} graus (lado {best[3]:+.0f}), "
+            f"yaw={best[4]:+.0f} graus, custo={best[0]:.2f} -> "
+            f"xyz=({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
+        )
+        return self.move_joints_safe(best[1], label=label)
 
     def set_gripper(self, open_gripper: bool) -> bool:
         state_str = "ABRIR" if open_gripper else "FECHAR"
-        target_val = 0.10 if open_gripper else 1.15
+        named_target = "Open" if open_gripper else "Close"
 
         if self.dry_run or self.gripper_group is None:
-            rospy.loginfo(f"[Dry-Run] Garra: {state_str} (valor alvo={target_val:.2f} rad).")
+            rospy.loginfo(f"[Dry-Run] Garra: {state_str} (alvo nomeado='{named_target}').")
             return True
 
         try:
-            joint_vals = self.gripper_group.get_current_joint_values()
-            target_joints = [target_val for _ in joint_vals]
-            self.gripper_group.set_joint_value_target(target_joints)
-            ok = self.gripper_group.go(wait=True)
+            self.gripper_group.set_start_state_to_current_state()
+            self.gripper_group.set_named_target(named_target)
+            ok = bool(self.gripper_group.go(wait=True))
             self.gripper_group.stop()
+            self.gripper_group.clear_pose_targets()
             rospy.sleep(0.20)
-            rospy.loginfo(f"[Grasp] Garra {state_str}: {'OK' if ok else 'FALHOU'}")
-            return bool(ok)
+
+            final_vals = list(self.gripper_group.get_current_joint_values())
+            mean_angle = sum(final_vals) / max(len(final_vals), 1)
+            # Ao fechar sobre a caixa no Gazebo, o contato físico trava os dedos (~0.55-0.95 rad)
+            # antes de 1.20 rad; isso já configura preensão válida mesmo se go() retornar False.
+            if not open_gripper and not ok and mean_angle >= 0.45:
+                ok = True
+
+            rospy.loginfo(
+                f"[Grasp] Garra {state_str} ('{named_target}'): {'OK' if ok else 'FALHOU'} "
+                f"(juntas={[round(v, 3) for v in final_vals]})"
+            )
+            return ok
         except Exception as exc:
             rospy.logwarn(f"[Grasp] Erro ao acionar garra ({state_str}): {exc}")
             return False

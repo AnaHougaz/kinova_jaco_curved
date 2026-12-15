@@ -578,7 +578,6 @@ Estes pontos precisam ser tratados ou declarados antes de qualquer publicação:
 ```text
 .
 ├── docs/
-│   ├── contratos.md                # Contratos de tópicos, TFs e interfaces entre pacotes
 │   ├── roteiro-medicao-lab.md      # Procedimento de medição física no laboratório
 │   ├── pipeline/open.md            # Sequência de comandos do dia a dia
 │   └── images/                     # Figuras (calibração e pipeline/)
@@ -592,9 +591,6 @@ Estes pontos precisam ser tratados ou declarados antes de qualquer publicação:
 │       ├── pointcloud_3d.py        # Retroprojeção da ROI e normal por SVD
 │       ├── run_active_perception.py / infer_ocr.py   # OCR + vocabulário
 │       └── diag_ik.py / diag_ik_coverage.py          # Diagnóstico de alcance e cobertura do IK
-├── jaco_active_viewpoint/          # Planejamento de ponto de vista (protótipos)
-├── jaco_grasp/                     # Geração e filtragem de candidatos de preensão
-├── jaco_execution/                 # Máquina de estados e execução segura via MoveIt
 ├── src/                            # Cinemática analítica DH (parameters.py, dh_classic.py)
-└── tests/                          # Suítes de validação (fk, ik, sim, perception, active, grasp, execution)
+└── tests/                          # Suítes de validação (fk, ik, sim, perception)
 ```

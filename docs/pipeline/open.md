@@ -63,7 +63,24 @@ rosrun jaco_sim sync_gazebo_lab.py lado && rosrun jaco_sim planning_scene_lab.py
 ```bash
 rosrun jaco_sim sync_gazebo_lab.py cima && rosrun jaco_sim planning_scene_lab.py lado
 ```
+
+
 ```bash
 PYTHONUNBUFFERED=1 PYTHONPATH="$PYTHONPATH:.:core" stdbuf -oL -eL python3 -u core/gazebo_nbv_node.py \
   joint_states:=/j2n6s300/joint_states --episodes 5 2>&1 | tee /tmp/loop_cima.log
 ```
+
+
+## ativar o venv_docker
+```bash
+cd /root/catkin_ws/src/my_workspace/med_detector && source .venv_docker/bin/activate
+```
+## Como ficam as várias caixas
+
+Seguir uma caixa específica já é a base. Falta:
+
+1. **Cena de teste:** o micofenolato e 2 ou 3 caixas de outros remédios, uma delas tapando parte do rótulo.
+2. **Mapa de caixas:** varrer a bancada toda, sem parar na primeira, e guardar posição, leitura e confiança de cada uma.
+3. **Busca pelo nome:** `--alvo MICOFENOLATO` inspeciona as candidatas e só pega a certa.
+4. **NBV com oclusão:** preferir as vistas em que nenhuma outra caixa fica entre a câmera e o rótulo. **Essa pode ser a grande contribuição do TCC.**
+5. **Pega segura:** tratar as vizinhas como obstáculos e não pegar se os dedos não couberem
