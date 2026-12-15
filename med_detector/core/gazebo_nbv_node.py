@@ -1894,6 +1894,10 @@ class GazeboNBVRunner(NBVMelhorias):
                         out.append(ViewCand(cam, self.look_at_quat(cam, tgt, r), theta_proxy, float(dist), float(r)))
         return out
 
+    def view_visibility(self, cam_pos: Sequence[float], target_3d: Sequence[float]) -> float:
+        """Fracao do alvo visivel da vista (1 = sem oclusao). multi_caixas.py sobrescreve."""
+        return 1.0
+
     def generate_ranked_nbv_candidates(
         self,
         target_3d: Sequence[float],
@@ -1992,6 +1996,7 @@ class GazeboNBVRunner(NBVMelhorias):
             )
             novelty = 1.0 - np.exp(-min_sep / 0.35)
             prior_info = self.ocr_prior(c.theta_deg, c.dist) * (0.5 + 0.5 * novelty)
+            prior_info *= self.view_visibility(c.cam_pos, tgt)
             bin_key = (int(round(c.theta_deg / 15.0)), int(round(c.dist * 20.0)))
             strata.setdefault(bin_key, []).append((prior_info, c))
 
